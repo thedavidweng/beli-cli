@@ -13,10 +13,10 @@ import (
 	"time"
 )
 
-func testJWT(t *testing.T, userID string, exp time.Time) string {
+func testJWT(t *testing.T, exp time.Time) string {
 	t.Helper()
 	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256"}`))
-	body, err := json.Marshal(map[string]any{"user_id": userID, "exp": exp.Unix()})
+	body, err := json.Marshal(map[string]any{"user_id": "u-1", "exp": exp.Unix()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,8 +49,8 @@ func TestClientLoginAndHeaders(t *testing.T) {
 }
 
 func TestClientAutoRefreshAndPagination(t *testing.T) {
-	freshToken := testJWT(t, "u-1", time.Now().Add(15*time.Minute))
-	expiredToken := testJWT(t, "u-1", time.Now().Add(-5*time.Minute))
+	freshToken := testJWT(t, time.Now().Add(15*time.Minute))
+	expiredToken := testJWT(t, time.Now().Add(-5*time.Minute))
 	var refreshes atomic.Int32
 
 	var srv *httptest.Server
@@ -155,7 +155,7 @@ func TestGetRankingsPreservesQueryParamOrder(t *testing.T) {
 	c := NewClient(&ClientOptions{
 		OnboardBaseURL: srv.URL,
 		APIBaseURL:     srv.URL,
-		AccessToken:    testJWT(t, "u-1", time.Now().Add(10*time.Minute)),
+		AccessToken:    testJWT(t, time.Now().Add(10*time.Minute)),
 	})
 	if _, err := c.GetRankings(context.Background(), "u-1", "RES"); err != nil {
 		t.Fatalf("GetRankings: %v", err)

@@ -1,0 +1,12 @@
+coverage:
+  status:
+    project: false
+    patch: false
+  precision: 1
+  round: down
+  range: "60...100"
+
+ignore:
+  - cmd/**
+  - internal/version/**
+  - internal/output/**

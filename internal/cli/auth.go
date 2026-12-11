@@ -10,6 +10,7 @@ import (
 
 	"github.com/thedavidweng/beli-cli/internal/auth"
 	"github.com/thedavidweng/beli-cli/internal/beli"
+	clierr "github.com/thedavidweng/beli-cli/internal/errors"
 )
 
 func newAuthCmd(g *GlobalOptions) *cobra.Command {
@@ -20,6 +21,7 @@ func newAuthCmd(g *GlobalOptions) *cobra.Command {
 	cmd.AddCommand(
 		newAuthLoginCmd(g),
 		newAuthStatusCmd(g),
+		newAuthRefreshCmd(g),
 		newAuthLogoutCmd(g),
 	)
 	return cmd
@@ -61,7 +63,7 @@ func newAuthLoginCmd(g *GlobalOptions) *cobra.Command {
 				id := firstNonEmpty(email, phone, os.Getenv("BELI_EMAIL"), os.Getenv("BELI_PHONE"))
 				pw := firstNonEmpty(password, os.Getenv("BELI_PASSWORD"))
 				if id == "" || pw == "" {
-					return errors.New("provide --bw-item, --refresh-token, or --email/--phone + --password (or BELI_EMAIL/BELI_PASSWORD)")
+					return clierr.New(clierr.InvalidArguments, "provide --bw-item, --refresh-token, or --email/--phone + --password (or BELI_EMAIL/BELI_PASSWORD)", clierr.CatValidation, false, nil)
 				}
 				if _, err := client.Login(ctx, id, pw); err != nil {
 					return fmt.Errorf("beli login failed: %w", err)
@@ -83,16 +85,15 @@ func newAuthLoginCmd(g *GlobalOptions) *cobra.Command {
 				return err
 			}
 
-			if g.JSON {
-				return writeJSON(g.Out, map[string]any{
-					"authenticated": true,
-					"user_id":       user.ID,
-					"username":      user.Username,
-					"session_file":  store.Path,
-				})
-			}
-			_, _ = fmt.Fprintf(g.Out, "Logged in as @%s (%s)\nSession saved to %s\n", user.Username, user.ID, store.Path)
-			return nil
+			return g.emit("auth.login", map[string]any{
+				"authenticated": true,
+				"user_id":       user.ID,
+				"username":      user.Username,
+				"session_file":  store.Path,
+			}, func() error {
+				_, _ = fmt.Fprintf(g.Out, "Logged in as @%s (%s)\nSession saved to %s\n", user.Username, user.ID, store.Path)
+				return nil
+			})
 		},
 	}
 
@@ -104,6 +105,32 @@ func newAuthLoginCmd(g *GlobalOptions) *cobra.Command {
 	flags.StringVar(&bwItem, "bw-item", "", "Bitwarden item name or ID to fetch credentials from via `bw`")
 	flags.StringVar(&bwSession, "bw-session", "", "Bitwarden session key (defaults to BW_SESSION env var)")
 	return cmd
+}
+
+func newAuthRefreshCmd(g *GlobalOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "refresh",
+		Short: "Refresh your access token using the stored 7-day refresh token",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			client, sess, err := g.authenticatedClient()
+			if err != nil {
+				return err
+			}
+			newAccess, err := client.RefreshAccessToken(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return g.emit("auth.refresh", map[string]any{
+				"refreshed":    true,
+				"user_id":      sess.UserID,
+				"username":     sess.Username,
+				"access_token": formatExpiry(newAccess),
+			}, func() error {
+				_, _ = fmt.Fprintf(g.Out, "Refreshed access token for @%s (%s)\n", sess.Username, formatExpiry(newAccess))
+				return nil
+			})
+		},
+	}
 }
 
 func newAuthStatusCmd(g *GlobalOptions) *cobra.Command {
@@ -118,14 +145,13 @@ func newAuthStatusCmd(g *GlobalOptions) *cobra.Command {
 			sess, err := store.Load()
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
-					if g.JSON {
-						return writeJSON(g.Out, map[string]any{
-							"authenticated": false,
-							"session_file":  store.Path,
-						})
-					}
-					_, _ = fmt.Fprintf(g.Out, "Not logged in (no session at %s)\n", store.Path)
-					return nil
+					return g.emit("auth.status", map[string]any{
+						"authenticated": false,
+						"session_file":  store.Path,
+					}, func() error {
+						_, _ = fmt.Fprintf(g.Out, "Not logged in (no session at %s)\n", store.Path)
+						return nil
+					})
 				}
 				return err
 			}
@@ -138,12 +164,11 @@ func newAuthStatusCmd(g *GlobalOptions) *cobra.Command {
 				"refresh_token": formatExpiry(sess.RefreshToken),
 				"session_file":  store.Path,
 			}
-			if g.JSON {
-				return writeJSON(g.Out, status)
-			}
-			_, _ = fmt.Fprintf(g.Out, "User:          @%s (%s)\nAccess token:  %s\nRefresh token: %s\nSession file:  %s\n",
-				sess.Username, sess.UserID, status["access_token"], status["refresh_token"], store.Path)
-			return nil
+			return g.emit("auth.status", status, func() error {
+				_, _ = fmt.Fprintf(g.Out, "User:          @%s (%s)\nAccess token:  %s\nRefresh token: %s\nSession file:  %s\n",
+					sess.Username, sess.UserID, status["access_token"], status["refresh_token"], store.Path)
+				return nil
+			})
 		},
 	}
 }
@@ -160,11 +185,13 @@ func newAuthLogoutCmd(g *GlobalOptions) *cobra.Command {
 			if err := store.Delete(); err != nil {
 				return err
 			}
-			if g.JSON {
-				return writeJSON(g.Out, map[string]any{"logged_out": true, "session_file": store.Path})
-			}
-			_, _ = fmt.Fprintf(g.Out, "Removed session at %s\n", store.Path)
-			return nil
+			return g.emit("auth.logout", map[string]any{
+				"logged_out":   true,
+				"session_file": store.Path,
+			}, func() error {
+				_, _ = fmt.Fprintf(g.Out, "Removed session at %s\n", store.Path)
+				return nil
+			})
 		},
 	}
 }

@@ -1,94 +1,138 @@
-# beli-cli
+<p align="center">
+  <img src="assets/icon.png" alt="Beli CLI Logo" width="400">
+</p>
 
-Go command-line tool (`beli`) to export your own Beli restaurant rankings, review notes, and uploaded photos, and streamline submitting them to Google Maps.
+<h1 align="center">beli-cli</h1>
 
-> Unofficial tool for backing up and migrating your own Beli account data. Not affiliated with or endorsed by Beli or Google.
+<p align="center">
+  Local, agent-friendly command-line tool for <a href="https://beliapp.com">Beli</a>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/thedavidweng/beli-cli/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/thedavidweng/beli-cli/ci.yml?branch=main&style=flat-square&label=ci" alt="CI"></a>
+  <a href="https://github.com/thedavidweng/beli-cli/releases"><img src="https://img.shields.io/github/v/release/thedavidweng/beli-cli?style=flat-square" alt="Release"></a>
+  <a href="https://github.com/thedavidweng/beli-cli/blob/main/LICENSE"><img src="https://img.shields.io/github/license/thedavidweng/beli-cli?style=flat-square" alt="License"></a>
+  <img src="https://img.shields.io/badge/go-%3E%3D1.27-blue?style=flat-square" alt="Go">
+</p>
+
+`beli-cli` brings the full Beli mobile app surface to your terminal and AI agents: search and discover venues, inspect ratings and recommended dishes, manage rankings, bookmarks, notes, visits, photos, guides, social graph, feeds, notifications, and reservations, plus export your entire Beli history with full-resolution photos and Google Maps migration helpers.
+
+## Highlights
+
+- **Agent-first**: standardized JSON envelope (`--json`, `--pretty`), distinct stdout/stderr, typed error codes, and predictable exit codes
+- **Safety-first**: `--read-only` (or `BELI_READONLY=1`), `--dry-run`, and `--confirm` gates on every remote write or delete
+- **Auditable**: local JSONL mutation audit log (`beli audit list`) with strict `0600` file permissions
+- **Full Beli app surface**: search, discovery, venue details, rankings, Want-to-Try bookmarks, review notes, visit dates, photo uploads/likes, guides, curated lists, challenges, followers/following, activity feeds, notifications, reservations, and raw `beli api` access
+- **Bitwarden native login**: authenticate via `beli auth login --bw-item <item>` without storing passwords on disk
+- **Data ownership & Google Maps migration**: `beli export` downloads all venues (with Google `place_id`), notes, and full-resolution photos, generating `export.json`, `reviews.csv`, and an offline `gmaps-helper.html` dashboard alongside `beli gmaps assist`
 
 ## Why
 
-Beli share links (`beliapp.co/app/<username>`) redirect to the App Store and have no web profile viewer. Meanwhile, Google Maps does not provide an official API for individual users to post reviews or photos.
-
-`beli-cli` bridges both:
-
-1. Authenticates to Beli's backend API with your own account (including direct Bitwarden CLI `bw` integration) and stores only a `0600` local JWT session file.
-2. Exports every ranked venue across all categories (`RES`, `BAR`, `COF`, `DES`, `BAK`), including each venue's Google Maps `place_id`, your 0-10 score, visit dates, active review `NOTES`, and full-resolution photos with captions and favorite-dish flags.
-3. Generates an offline Google Maps review kit (`export.json`, `reviews.csv`, per-venue `photos/` folders, and `gmaps-helper.html`) plus an interactive terminal workflow (`beli gmaps assist`) that opens the exact Google Maps write-review link (`https://search.google.com/local/writereview?placeid=...`), copies your review draft to the clipboard, and reveals the venue's photos.
+Beli is mobile-only (`beliapp.co/app/<username>` links redirect straight to the App Store), offers no web viewer or self-service export, and has no official API. `beli-cli` exposes your own Beli account as a fast, deterministic, auditable single binary so you can script your dining life, connect AI agents safely, back up every review and photo locally, and move reviews to Google Maps without vendor lock-in.
 
 ## Quickstart
 
-### Build
+### Install
 
-```sh
-go build -o beli ./cmd/beli
+macOS or Linux:
+
+```shell
+curl -fsSL https://raw.githubusercontent.com/thedavidweng/beli-cli/main/install.sh | sh
 ```
 
-### Log in
+Windows:
 
-Using Bitwarden CLI (recommended, never stores your password on disk):
+```shell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/thedavidweng/beli-cli/main/install.ps1 | iex"
+```
 
-```sh
+<details>
+<summary>Other installation methods</summary>
+
+**Go:**
+
+```shell
+go install github.com/thedavidweng/beli-cli/cmd/beli@latest
+```
+
+**Manual download:** grab the archive for your platform from the [latest GitHub Release](https://github.com/thedavidweng/beli-cli/releases/latest), extract it, and place the `beli` binary on your `PATH`.
+
+</details>
+
+### Set up
+
+Check your environment and sign in (using Bitwarden CLI, environment variables, or an existing 7-day refresh JWT):
+
+```shell
+beli doctor
+
+# Recommended: pull credentials directly from Bitwarden CLI
 export BW_SESSION="$(bw unlock --raw)"
-./beli auth login --bw-item beliapp.co
+beli auth login --bw-item beliapp.co
+
+# Or via environment variables / refresh token
+BELI_EMAIL="you@example.com" BELI_PASSWORD="..." beli auth login
+beli auth login --refresh-token "<jwt>"
 ```
 
-Or with environment variables / flags / an existing 7-day refresh JWT:
+### Everyday usage
 
-```sh
-BELI_EMAIL="you@example.com" BELI_PASSWORD="..." ./beli auth login
-./beli auth login --refresh-token "<jwt>"
+```shell
+# Profile, stats, and search
+beli profile
+beli profile stats --json --pretty
+beli search "ramen" --city "Vancouver, BC"
+
+# Rankings, bookmarks, notes, and guides
+beli rankings list --has-notes --min-score 8.5
+beli bookmarks add 255504 --category RES --dry-run
+beli bookmarks add 255504 --category RES --confirm
+beli notes set 255504 "Crispy chicken and rich broth." --confirm
+beli guides list --json
+
+# Social, feed, notifications, and reservations
+beli social following --json
+beli feed list --tab yours --json
+beli notifications unread
+beli reservations priority --json
+
+# Full local backup + Google Maps review kit
+beli export --out ./exports/my-beli
+beli gmaps open --dir ./exports/my-beli
+beli gmaps assist --dir ./exports/my-beli --has-notes
 ```
 
-Check session status:
+### Uninstall
 
-```sh
-./beli auth status
-./beli profile
+```shell
+# install.sh
+curl -fsSL https://raw.githubusercontent.com/thedavidweng/beli-cli/main/install.sh | sh -s uninstall
+
+# Go
+rm "$(go env GOPATH)/bin/beli"
 ```
 
-### Export rankings, notes, and photos
+Remove local session and audit data if desired (`~/Library/Application Support/beli` on macOS, `~/.config/beli` on Linux).
 
-```sh
-./beli export --out ./exports/my-beli
-```
+## Documentation
 
-Useful flags:
+- [Commands](COMMANDS.md): complete reference for every command group, subcommand, and flag
+- [JSON Schema](JSON_SCHEMA.md): standardized JSON envelope, typed error codes, exit codes, and export schema
+- [Security](SECURITY.md): session storage, read-only mode, confirmation gates, and audit logging
+- [Glossary](GLOSSARY.md): Beli domain terminology
+- [Contributing](CONTRIBUTING.md): local development setup, quality gates, and PR workflow
 
-- `--photos=false`: metadata only (`export.json`, `reviews.csv`, `gmaps-helper.html`)
-- `--only-with-content`: export only places that have notes or photos
-- `--category RES,COF`: limit to specific Beli category codes
-- `--star-thresholds 8.5,7.0,5.0,3.0`: map Beli 0-10 scores to Google Maps 5/4/3/2/1 stars
-- `--include-bookmarks`: also export Want-to-Try bookmarks
-- `--dry-run`: preview counts without writing files
-- `--open-helper`: launch `gmaps-helper.html` in your browser when done
+## Disclaimer
 
-Re-running `beli export` into the same directory skips already-downloaded photos automatically.
+`beli-cli` is an independent, community-maintained project and is **not affiliated with, sponsored by, or endorsed by Beli Technologies, Inc. or Google LLC.** Use it only with your own account and respect rate limits.
 
-### Submit to Google Maps
+## Acknowledgements
 
-Option 1: offline HTML review dashboard:
+This project builds on community reverse-engineering work documented in:
 
-```sh
-./beli gmaps open --dir ./exports/my-beli
-```
-
-Search or filter by category, notes, or photos, tweak your review text, click **Copy Review**, **Copy Photo Folder**, and **Write Google Maps Review**, and check off each place as you go.
-
-Option 2: interactive terminal workflow:
-
-```sh
-./beli gmaps assist --dir ./exports/my-beli --has-notes
-```
-
-Press `o` (or Enter) to copy the review draft to your clipboard, open that venue's photo folder in Finder, and open the Google Maps write-review form in one step; press `d` to mark done (saved in `gmaps-progress.json`).
-
-## Development
-
-```sh
-mise run gate
-```
-
-Runs `gofumpt`, `go build`, `go test`, `golangci-lint`, GitHub Actions workflow checks (`jactionlint` and `zizmor`), and repository convention checks.
+- [`ProjectBarks/beli-api`](https://github.com/ProjectBarks/beli-api): HAR-based OpenAPI spec and multi-language Beli SDKs
+- [`horse-3903/beli-api-spec`](https://github.com/horse-3903/beli-api-spec): Beli 10.2.0 OpenAPI 3.1 endpoint catalog and live response notes
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+[Apache License 2.0](LICENSE)

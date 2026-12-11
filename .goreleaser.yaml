@@ -1,0 +1,75 @@
+version: 2
+project_name: beli
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    main: ./cmd/beli
+    binary: beli
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/thedavidweng/beli-cli/internal/version.Version={{.Version}}
+      - -X github.com/thedavidweng/beli-cli/internal/version.Commit={{.Commit}}
+      - -X github.com/thedavidweng/beli-cli/internal/version.Date={{.Date}}
+      - -X github.com/thedavidweng/beli-cli/internal/version.BuiltBy=goreleaser
+
+universal_binaries:
+  - replace: false
+
+archives:
+  - formats:
+      - tar.gz
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- .Os }}_
+      {{- if eq .Arch "amd64"}}x86_64
+      {{- else if eq .Arch "all"}}universal
+      {{- else }}{{ .Arch }}{{ end }}
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+
+checksum:
+  name_template: 'checksums.txt'
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: thedavidweng
+    name: beli-cli
+  mode: append
+  draft: false
+  prerelease: auto
+
+nfpms:
+  - package_name: beli
+    vendor: thedavidweng
+    maintainer: thedavidweng <noreply@github.com>
+    homepage: https://github.com/thedavidweng/beli-cli
+    description: "Local, agent-friendly CLI for Beli"
+    license: Apache-2.0
+    formats:
+      - deb
+      - rpm
+      - apk
+    bindir: /usr/bin

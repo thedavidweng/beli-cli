@@ -4,10 +4,9 @@ import (
 	"os"
 
 	"github.com/thedavidweng/beli-cli/internal/cli"
+	"github.com/thedavidweng/beli-cli/internal/version"
 )
 
-var version = "dev"
-
 func main() {
-	os.Exit(cli.Execute(version))
+	os.Exit(cli.Execute(version.Version))
 }
