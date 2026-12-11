@@ -1,0 +1,151 @@
+package export
+
+import (
+	"context"
+	"encoding/csv"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/thedavidweng/beli-cli/internal/beli"
+)
+
+type fakeSource struct {
+	user      *beli.User
+	scores    []beli.Score
+	rankings  map[string][]beli.Ranking
+	photos    []beli.Photo
+	notes     []beli.TextNote
+	downloads int
+}
+
+func (f *fakeSource) GetLoggedIn(context.Context) (*beli.User, error) { return f.user, nil }
+func (f *fakeSource) GetUserScores(context.Context, string) ([]beli.Score, error) {
+	return f.scores, nil
+}
+
+func (f *fakeSource) GetRankings(_ context.Context, _, cat string) ([]beli.Ranking, error) {
+	return f.rankings[cat], nil
+}
+
+func (f *fakeSource) GetBookmarks(context.Context, string, string) ([]beli.Bookmark, error) {
+	return nil, nil
+}
+
+func (f *fakeSource) GetUserPhotos(context.Context, string) ([]beli.Photo, error) {
+	return f.photos, nil
+}
+
+func (f *fakeSource) GetUserNotes(context.Context, string, string) ([]beli.TextNote, error) {
+	return f.notes, nil
+}
+
+func (f *fakeSource) DownloadFile(_ context.Context, _, dstPath string) (bool, error) {
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return false, err
+	}
+	if err := os.WriteFile(dstPath, []byte("img"), 0o644); err != nil {
+		return false, err
+	}
+	f.downloads++
+	return true, nil
+}
+
+func TestScoreToStarsAndReviewBuilder(t *testing.T) {
+	th := DefaultStarThresholds()
+	if got := ScoreToStars(9.2, th); got != 5 {
+		t.Fatalf("9.2 -> %d, want 5", got)
+	}
+	if got := ScoreToStars(7.5, th); got != 4 {
+		t.Fatalf("7.5 -> %d, want 4", got)
+	}
+	if got := ScoreToStars(2.1, th); got != 1 {
+		t.Fatalf("2.1 -> %d, want 1", got)
+	}
+
+	txt := BuildSuggestedReviewText("Great broth.", []PhotoExport{
+		{Description: "Tonkotsu Ramen", FavoriteDish: true},
+		{Description: "Gyoza"},
+	})
+	if !strings.Contains(txt, "Great broth.") || !strings.Contains(txt, "Tonkotsu Ramen (favorite)") {
+		t.Fatalf("unexpected review text: %q", txt)
+	}
+}
+
+func TestRunExportCreatesAllArtifacts(t *testing.T) {
+	s1 := 9.4
+	ended := "2025-01-01T00:00:00Z"
+	src := &fakeSource{
+		user: &beli.User{ID: "u-1", Username: "tester", FullName: "Test User"},
+		scores: []beli.Score{
+			{BusinessID: 101, Category: "RES", Value: 9.4, Labels: []beli.Label{"Date Night"}},
+		},
+		rankings: map[string][]beli.Ranking{
+			"RES": {
+				{
+					ID:       1,
+					Category: "RES",
+					Score:    &s1,
+					Business: beli.Business{ID: 101, PlaceID: "ChIJabc123", Name: "Cafe / Bistro!", City: "Seattle", Country: "US"},
+				},
+			},
+		},
+		photos: []beli.Photo{
+			{ID: 50, Business: 101, Order: 1, Status: "ACTIVE", Image: "https://photos2.beliapp.cloud/p1.jpg", Description: "Matcha", FavoriteDish: true},
+			{ID: 51, Business: 101, Order: 2, Status: "DELETED", Image: "https://photos2.beliapp.cloud/p2.jpg"},
+		},
+		notes: []beli.TextNote{
+			{ID: 1, Business: 101, Value: "Loved it", StartDT: "2026-01-02"},
+			{ID: 2, Business: 101, Value: "Old note", EndDT: &ended, StartDT: "2025-01-01"},
+		},
+	}
+
+	outDir := t.TempDir()
+	ds, err := Run(context.Background(), src, &Options{
+		OutputDir:      outDir,
+		DownloadPhotos: true,
+		Concurrency:    2,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if ds.Summary.TotalPlaces != 1 || ds.Summary.TotalPhotos != 1 || ds.Summary.DownloadedPhotos != 1 {
+		t.Fatalf("unexpected summary: %+v", ds.Summary)
+	}
+	p := ds.Places[0]
+	if p.Notes != "Loved it" {
+		t.Fatalf("expected only active note, got %q", p.Notes)
+	}
+	if p.GoogleMapsWriteReviewURL != "https://search.google.com/local/writereview?placeid=ChIJabc123" {
+		t.Fatalf("unexpected write review url: %q", p.GoogleMapsWriteReviewURL)
+	}
+
+	for _, name := range []string{"export.json", "reviews.csv", "gmaps-helper.html"} {
+		if _, err := os.Stat(filepath.Join(outDir, name)); err != nil {
+			t.Fatalf("missing %s: %v", name, err)
+		}
+	}
+
+	f, err := os.Open(filepath.Join(outDir, "reviews.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	rows, err := csv.NewReader(f).ReadAll()
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("expected 2 csv rows, got %d (%v)", len(rows), err)
+	}
+}
+
+func TestSlugifyPreservesUTF8Runes(t *testing.T) {
+	longCJK := "Very Long Restaurant Name Downtown Vancouver 美味中餐厅火锅小酒馆特色菜品推荐测试名称"
+	got := Slugify(longCJK)
+	if !utf8.ValidString(got) {
+		t.Fatalf("Slugify returned invalid UTF-8: %q", got)
+	}
+	if len([]rune(got)) > 64 {
+		t.Fatalf("Slugify exceeded 64 runes: %d", len([]rune(got)))
+	}
+}
