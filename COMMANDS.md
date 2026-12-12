@@ -161,7 +161,7 @@ beli reservations available
 ```shell
 beli export --out ./exports/my-beli [--photos=true] [--category RES,COF] [--only-with-content] [--include-bookmarks] [--concurrency 6] [--star-thresholds 8.5,7.0,5.0,3.0] [--open-helper]
 beli gmaps open --dir ./exports/my-beli
-beli gmaps assist --dir ./exports/my-beli [--category RES] [--has-notes] [--has-photos] [--all]
+beli gmaps assist --dir ./exports/my-beli [--mode place|review] [--category RES] [--has-notes] [--has-photos] [--all]
 
 beli api GET /api/top-cities/
 beli api POST /api/add-bookmark/ --body '{"user_id":"...","business_id":123,"category":"RES"}' --confirm

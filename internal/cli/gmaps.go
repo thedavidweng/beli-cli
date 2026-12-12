@@ -55,7 +55,7 @@ func newGMapsOpenCmd(g *GlobalOptions) *cobra.Command {
 }
 
 func newGMapsAssistCmd(g *GlobalOptions) *cobra.Command {
-	var dir, category string
+	var dir, category, mode string
 	var hasNotes, hasPhotos, includeDone bool
 
 	cmd := &cobra.Command{
@@ -108,9 +108,9 @@ func newGMapsAssistCmd(g *GlobalOptions) *cobra.Command {
 			for idx := range queue {
 				p := &queue[idx]
 				stars := strings.Repeat("★", p.SuggestedStars) + strings.Repeat("☆", 5-p.SuggestedStars)
-				reviewURL := p.GoogleMapsWriteReviewURL
-				if reviewURL == "" {
-					reviewURL = p.GoogleMapsURL
+				primaryURL := p.GoogleMapsURL
+				if mode == "review" && p.GoogleMapsWriteReviewURL != "" {
+					primaryURL = p.GoogleMapsWriteReviewURL
 				}
 				absPhotoDir := ""
 				if p.PhotoDir != "" {
@@ -120,7 +120,10 @@ func newGMapsAssistCmd(g *GlobalOptions) *cobra.Command {
 				_, _ = fmt.Fprintf(g.Out, "\n[%d/%d] %s (%s) | %.1f/10 -> %s\n",
 					idx+1, len(queue), p.Name, p.Category, p.Score, stars)
 				_, _ = fmt.Fprintf(g.Out, "Location: %s, %s | Photos: %d\n", p.City, p.Country, len(p.Photos))
-				_, _ = fmt.Fprintf(g.Out, "Review URL: %s\n", reviewURL)
+				_, _ = fmt.Fprintf(g.Out, "Maps URL:   %s\n", p.GoogleMapsURL)
+				if p.GoogleMapsWriteReviewURL != "" {
+					_, _ = fmt.Fprintf(g.Out, "Quick rate: %s\n", p.GoogleMapsWriteReviewURL)
+				}
 				if absPhotoDir != "" {
 					_, _ = fmt.Fprintf(g.Out, "Photo dir:  %s\n", absPhotoDir)
 				}
@@ -129,7 +132,7 @@ func newGMapsAssistCmd(g *GlobalOptions) *cobra.Command {
 				}
 
 				for {
-					_, _ = fmt.Fprint(g.Out, "Action [o=open+copy+folder, c=copy, f=folder, d=done, s=skip, q=quit]: ")
+					_, _ = fmt.Fprint(g.Out, "Action [o=maps+photos+copy, r=quick-rate, c=copy, f=folder, d=done, s=skip, q=quit]: ")
 					line, readErr := reader.ReadString('\n')
 					if readErr != nil && line == "" {
 						return nil
@@ -145,7 +148,15 @@ func newGMapsAssistCmd(g *GlobalOptions) *cobra.Command {
 						if absPhotoDir != "" {
 							_ = openTarget(absPhotoDir)
 						}
-						if err := openTarget(reviewURL); err != nil {
+						if err := openTarget(primaryURL); err != nil {
+							_, _ = fmt.Fprintf(g.ErrOut, "  Failed to open URL: %v\n", err)
+						}
+					case "r":
+						target := p.GoogleMapsWriteReviewURL
+						if target == "" {
+							target = p.GoogleMapsURL
+						}
+						if err := openTarget(target); err != nil {
 							_, _ = fmt.Fprintf(g.ErrOut, "  Failed to open URL: %v\n", err)
 						}
 					case "c":
@@ -187,6 +198,7 @@ func newGMapsAssistCmd(g *GlobalOptions) *cobra.Command {
 	flags.StringVar(&category, "category", "", "filter by 3-letter Beli category (e.g. RES)")
 	flags.BoolVar(&hasNotes, "has-notes", false, "only places with Beli review notes")
 	flags.BoolVar(&hasPhotos, "has-photos", false, "only places with downloaded photos")
+	flags.StringVar(&mode, "mode", "place", "default link to open on 'o': place (Add Photos / Review page) or review (quick star-rating modal)")
 	flags.BoolVar(&includeDone, "all", false, "include places already marked done")
 	return cmd
 }

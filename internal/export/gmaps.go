@@ -51,8 +51,15 @@ func ScoreToStars(score float64, t StarThresholds) int {
 }
 
 func GoogleMapsPlaceURL(placeID string, lat, lng float64, name string) string {
+	q := strings.TrimSpace(name)
+	if q == "" && (lat != 0 || lng != 0) {
+		q = fmt.Sprintf("%.6f,%.6f", lat, lng)
+	}
 	if pid := strings.TrimSpace(placeID); pid != "" {
-		return "https://www.google.com/maps/place/?q=place_id:" + url.QueryEscape(pid)
+		if q == "" {
+			q = pid
+		}
+		return "https://www.google.com/maps/search/?api=1&query=" + url.QueryEscape(q) + "&query_place_id=" + url.QueryEscape(pid)
 	}
 	if lat != 0 || lng != 0 {
 		return fmt.Sprintf("https://www.google.com/maps/search/?api=1&query=%.6f,%.6f", lat, lng)
@@ -193,8 +200,10 @@ var helperHTMLTmpl = template.Must(template.New("gmaps-helper").Parse(`<!doctype
   .actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
   a.btn { display:inline-block; text-decoration:none; padding:6px 10px; border-radius:6px; background:var(--accent); color:#fff; font-weight:500; }
   .gallery { display:flex; flex-wrap:wrap; gap:8px; }
-  .thumb { width:128px; display:grid; gap:3px; font-size:11px; color:var(--muted); }
-  .thumb img { width:128px; height:96px; object-fit:cover; border-radius:6px; border:1px solid var(--border); }
+  a.btn-secondary { display:inline-block; text-decoration:none; padding:6px 10px; border-radius:6px; border:1px solid var(--border); background:var(--card); color:var(--fg); }
+  .thumb { width:136px; display:grid; gap:4px; font-size:11px; color:var(--muted); align-content:start; }
+  .thumb img { width:136px; height:102px; object-fit:cover; border-radius:6px; border:1px solid var(--border); }
+  .thumb button { font-size:11px; padding:2px 6px; justify-self:start; }
   .fav { color:#d97706; font-weight:600; }
   .toast { position:fixed; right:16px; bottom:16px; background:#18181b; color:#fff; padding:8px 12px; border-radius:8px; opacity:0; transition:opacity .15s; pointer-events:none; }
   .toast.show { opacity:1; }
@@ -237,7 +246,8 @@ var helperHTMLTmpl = template.Must(template.New("gmaps-helper").Parse(`<!doctype
   <div class="meta">{{.LocationString}}{{if .LatestVisitDate}} · Last visited {{.LatestVisitDate}}{{end}}{{if .PlaceID}} · Place ID: <code>{{.PlaceID}}</code>{{end}}</div>
   <textarea class="draft" data-id="{{.BusinessID}}" placeholder="Write or edit your Google Maps review...">{{.SuggestedReviewText}}</textarea>
   <div class="actions">
-    {{if .GoogleMapsWriteReviewURL}}<a class="btn" href="{{.GoogleMapsWriteReviewURL}}" target="_blank" rel="noopener">Write Google Maps Review</a>{{else}}<a class="btn" href="{{.GoogleMapsURL}}" target="_blank" rel="noopener">Open Google Maps</a>{{end}}
+    <a class="btn" href="{{.GoogleMapsURL}}" target="_blank" rel="noopener">Open Google Maps (Add Photos / Review)</a>
+    {{if .GoogleMapsWriteReviewURL}}<a class="btn-secondary" href="{{.GoogleMapsWriteReviewURL}}" target="_blank" rel="noopener">Quick Rate</a>{{end}}
     <button type="button" class="copy-review" data-id="{{.BusinessID}}">Copy Review</button>
     {{if .AbsPhotoDir}}<button type="button" class="copy-path" data-path="{{.AbsPhotoDir}}">Copy Photo Folder ({{len .Photos}})</button>{{end}}
   </div>
@@ -247,6 +257,7 @@ var helperHTMLTmpl = template.Must(template.New("gmaps-helper").Parse(`<!doctype
     <div class="thumb">
       {{if .LocalPath}}<a href="{{.LocalPath}}" target="_blank"><img src="{{.LocalPath}}" loading="lazy" alt="{{.Description}}"></a>{{end}}
       <div>{{if .FavoriteDish}}<span class="fav">★ </span>{{end}}{{.Description}}</div>
+      {{if .Description}}<button type="button" class="copy-caption" data-caption="{{.Description}}">Copy caption</button>{{end}}
     </div>
     {{end}}
   </div>
@@ -313,6 +324,12 @@ document.querySelectorAll(".copy-path").forEach(btn => {
   btn.addEventListener("click", async () => {
     await navigator.clipboard.writeText(btn.dataset.path);
     notify("Photo folder path copied (press Cmd+Shift+G in Finder picker)");
+  });
+});
+document.querySelectorAll(".copy-caption").forEach(btn => {
+  btn.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(btn.dataset.caption);
+    notify("Dish caption copied");
   });
 });
 document.getElementById("exportProgress").addEventListener("click", () => {

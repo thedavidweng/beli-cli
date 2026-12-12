@@ -466,7 +466,7 @@ func writeCSV(filePath string, places []PlaceExport) error {
 	header := []string{
 		"business_id", "name", "category", "city", "country", "place_id",
 		"beli_score", "suggested_stars", "latest_visit_date", "notes",
-		"photo_count", "photo_dir", "suggested_review_text", "google_maps_write_review_url",
+		"photo_count", "photo_dir", "suggested_review_text", "google_maps_url", "google_maps_write_review_url",
 	}
 	if err := w.Write(header); err != nil {
 		_ = f.Close()
@@ -488,6 +488,7 @@ func writeCSV(filePath string, places []PlaceExport) error {
 			strconv.Itoa(len(p.Photos)),
 			p.PhotoDir,
 			p.SuggestedReviewText,
+			p.GoogleMapsURL,
 			p.GoogleMapsWriteReviewURL,
 		}
 		if err := w.Write(row); err != nil {

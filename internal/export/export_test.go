@@ -118,6 +118,10 @@ func TestRunExportCreatesAllArtifacts(t *testing.T) {
 	if p.Notes != "Loved it" {
 		t.Fatalf("expected only active note, got %q", p.Notes)
 	}
+	wantPlaceURL := "https://www.google.com/maps/search/?api=1&query=Cafe+%2F+Bistro%21&query_place_id=ChIJabc123"
+	if p.GoogleMapsURL != wantPlaceURL {
+		t.Fatalf("unexpected place url: got %q, want %q", p.GoogleMapsURL, wantPlaceURL)
+	}
 	if p.GoogleMapsWriteReviewURL != "https://search.google.com/local/writereview?placeid=ChIJabc123" {
 		t.Fatalf("unexpected write review url: %q", p.GoogleMapsWriteReviewURL)
 	}
