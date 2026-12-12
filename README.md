@@ -100,6 +100,10 @@ beli reservations priority --json
 beli export --out ./exports/my-beli
 beli gmaps open --dir ./exports/my-beli
 beli gmaps assist --dir ./exports/my-beli --has-notes
+
+# Experimental (macOS + cua-driver): batch-upload photo-only places without posting star ratings
+beli gmaps upload-photos --dir ./exports/my-beli --dry-run
+beli gmaps upload-photos --dir ./exports/my-beli --confirm
 ```
 
 ### Uninstall

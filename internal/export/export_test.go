@@ -153,3 +153,38 @@ func TestSlugifyPreservesUTF8Runes(t *testing.T) {
 		t.Fatalf("Slugify exceeded 64 runes: %d", len([]rune(got)))
 	}
 }
+
+func TestProgressPersistenceAndHelperSeeding(t *testing.T) {
+	dir := t.TempDir()
+	if err := SaveProgress(dir, map[int]bool{202: true, 101: true, 303: false}); err != nil {
+		t.Fatalf("SaveProgress: %v", err)
+	}
+	prog, err := LoadProgress(dir)
+	if err != nil {
+		t.Fatalf("LoadProgress: %v", err)
+	}
+	if len(prog.CompletedBusinessIDs) != 2 || prog.CompletedBusinessIDs[0] != 101 || prog.CompletedBusinessIDs[1] != 202 {
+		t.Fatalf("unexpected progress IDs: %+v", prog.CompletedBusinessIDs)
+	}
+
+	ds := &Dataset{
+		ExportedAt: "2026-01-01T00:00:00Z",
+		User:       UserSummary{Username: "tester"},
+		Places: []PlaceExport{
+			{BusinessID: 101, Name: "Place A", Category: "RES", Score: 9.0, SuggestedStars: 5},
+		},
+	}
+	if err := RenderHelperHTML(dir, ds); err != nil {
+		t.Fatalf("RenderHelperHTML: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "gmaps-helper.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(raw)
+	for _, want := range []string{`const SEED_DONE = [101,202];`, `<option value="pending" selected>Pending only</option>`, `id="importProgressBtn"`, `value="photos-only"`} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("helper HTML missing %q", want)
+		}
+	}
+}

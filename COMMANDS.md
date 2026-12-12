@@ -38,7 +38,7 @@ Every command accepts:
 | **Notifications** | List in-app notifications, unread count, mark all read | `beli notifications` |
 | **Reservations** | Booked reservations (past/upcoming), priority credits, shared postings, availability | `beli reservations` |
 | **Export** | Full backup (`export.json`, `reviews.csv`, `gmaps-helper.html`, resumable full-res `photos/`) | `beli export` |
-| **Google Maps** | Open offline HTML review dashboard or run interactive clipboard/Finder/browser assistant | `beli gmaps` |
+| **Google Maps** | Synced HTML dashboard, interactive assistant, and experimental CUA batch photo uploader | `beli gmaps` |
 | **Raw API** | Authenticated escape hatch to any Beli backend endpoint (`api` or `onboard` host) | `beli api` |
 | **Audit** | Inspect local JSONL remote mutation audit log | `beli audit` |
 | **Doctor** | Check session permissions, JWT expiry, Bitwarden CLI, and live API health | `beli doctor` |
@@ -162,6 +162,10 @@ beli reservations available
 beli export --out ./exports/my-beli [--photos=true] [--category RES,COF] [--only-with-content] [--include-bookmarks] [--concurrency 6] [--star-thresholds 8.5,7.0,5.0,3.0] [--open-helper]
 beli gmaps open --dir ./exports/my-beli
 beli gmaps assist --dir ./exports/my-beli [--mode place|review] [--category RES] [--has-notes] [--has-photos] [--all]
+
+# Experimental (macOS + cua-driver): batch-upload photo-only places via '+ Add photos & videos'
+beli gmaps upload-photos --dir ./exports/my-beli --dry-run
+beli gmaps upload-photos --dir ./exports/my-beli [--browser "Google Chrome"] [--photos-only=true] [--limit 10] --confirm
 
 beli api GET /api/top-cities/
 beli api POST /api/add-bookmark/ --body '{"user_id":"...","business_id":123,"category":"RES"}' --confirm

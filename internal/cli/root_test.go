@@ -3,11 +3,13 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/thedavidweng/beli-cli/internal/auth"
+	"github.com/thedavidweng/beli-cli/internal/export"
 )
 
 func TestRootJSONEnvelope(t *testing.T) {
@@ -76,5 +78,52 @@ func TestSafetyGatesOnMutationCommands(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"planned_mutations"`) {
 		t.Fatalf("expected planned_mutations in dry-run output: %s", out.String())
+	}
+}
+
+func TestGMapsUploadPhotosSafetyGatesAndDryRun(t *testing.T) {
+	dir := t.TempDir()
+	ds := export.Dataset{
+		ExportedAt: "2026-01-01T00:00:00Z",
+		User:       export.UserSummary{Username: "tester"},
+		Places: []export.PlaceExport{
+			{BusinessID: 1, Name: "Photo Only", Category: "RES", PhotoDir: "photos/p-1", Photos: []export.PhotoExport{{ID: 10}}, GoogleMapsURL: "https://example.com/1"},
+			{BusinessID: 2, Name: "Has Notes", Category: "RES", Notes: "Great spot", PhotoDir: "photos/p-2", Photos: []export.PhotoExport{{ID: 20}}, GoogleMapsURL: "https://example.com/2"},
+		},
+	}
+	raw, err := json.Marshal(ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "export.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	cmd := NewRootCmd("0.1.0", &out, &errOut)
+	cmd.SetArgs([]string{"--json", "--read-only", "gmaps", "upload-photos", "--dir", dir})
+	if code := ExecuteCmd(cmd); code != 4 {
+		t.Fatalf("expected exit 4 for --read-only, got %d (%s)", code, out.String())
+	}
+
+	out.Reset()
+	cmd = NewRootCmd("0.1.0", &out, &errOut)
+	cmd.SetArgs([]string{"--json", "gmaps", "upload-photos", "--dir", dir})
+	if code := ExecuteCmd(cmd); code != 10 {
+		t.Fatalf("expected exit 10 without --confirm, got %d (%s)", code, out.String())
+	}
+
+	out.Reset()
+	cmd = NewRootCmd("0.1.0", &out, &errOut)
+	cmd.SetArgs([]string{"--json", "--dry-run", "gmaps", "upload-photos", "--dir", dir})
+	if code := ExecuteCmd(cmd); code != 0 {
+		t.Fatalf("expected exit 0 on --dry-run, got %d (%s)", code, errOut.String())
+	}
+	got := out.String()
+	if !strings.Contains(got, `"experimental":true`) || !strings.Contains(got, `"queued":1`) || !strings.Contains(got, `1:Photo Only`) {
+		t.Fatalf("unexpected dry-run json: %s", got)
+	}
+	if strings.Contains(got, `"Has Notes"`) {
+		t.Fatalf("expected written-review place skipped by default --photos-only=true: %s", got)
 	}
 }

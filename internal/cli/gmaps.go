@@ -2,24 +2,20 @@ package cli
 
 import (
 	"bufio"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/thedavidweng/beli-cli/internal/export"
+	"github.com/thedavidweng/beli-cli/internal/gmaps"
+	"github.com/thedavidweng/beli-cli/internal/safety"
 )
-
-type gmapsProgress struct {
-	CompletedBusinessIDs []int `json:"completed_business_ids"`
-}
 
 func newGMapsCmd(g *GlobalOptions) *cobra.Command {
 	cmd := &cobra.Command{
@@ -29,6 +25,7 @@ func newGMapsCmd(g *GlobalOptions) *cobra.Command {
 	cmd.AddCommand(
 		newGMapsOpenCmd(g),
 		newGMapsAssistCmd(g),
+		newGMapsUploadPhotosCmd(g),
 	)
 	return cmd
 }
@@ -37,8 +34,13 @@ func newGMapsOpenCmd(g *GlobalOptions) *cobra.Command {
 	var dir string
 	cmd := &cobra.Command{
 		Use:   "open",
-		Short: "Open the local Google Maps HTML review dashboard in your browser",
+		Short: "Sync progress and open the local Google Maps HTML dashboard",
 		RunE: func(_ *cobra.Command, _ []string) error {
+			if ds, err := export.LoadDataset(dir); err == nil {
+				if err := export.RenderHelperHTML(dir, ds); err != nil {
+					return err
+				}
+			}
 			target := filepath.Join(dir, "gmaps-helper.html")
 			if _, err := os.Stat(target); err != nil {
 				return fmt.Errorf("helper not found at %s (run `beli export` first): %w", target, err)
@@ -50,7 +52,7 @@ func newGMapsOpenCmd(g *GlobalOptions) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&dir, "dir", "d", "./beli-export", "export directory containing gmaps-helper.html")
+	cmd.Flags().StringVarP(&dir, "dir", "d", "./beli-export", "export directory containing export.json / gmaps-helper.html")
 	return cmd
 }
 
@@ -66,8 +68,7 @@ func newGMapsAssistCmd(g *GlobalOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			progressPath := filepath.Join(dir, "gmaps-progress.json")
-			prog, err := loadProgress(progressPath)
+			prog, err := export.LoadProgress(dir)
 			if err != nil {
 				return err
 			}
@@ -167,15 +168,16 @@ func newGMapsAssistCmd(g *GlobalOptions) *cobra.Command {
 						}
 					case "f":
 						if absPhotoDir == "" {
-							_, _ = fmt.Fprintln(g.Out, "  No photos for this place.")
+							_, _ = fmt.Fprintln(g.ErrOut, "  No photos for this place.")
 						} else if err := openTarget(absPhotoDir); err != nil {
 							_, _ = fmt.Fprintf(g.ErrOut, "  Failed to open folder: %v\n", err)
 						}
 					case "d":
 						doneSet[p.BusinessID] = true
-						if err := saveProgress(progressPath, doneSet); err != nil {
+						if err := export.SaveProgress(dir, doneSet); err != nil {
 							return err
 						}
+						_ = export.RenderHelperHTML(dir, ds)
 						_, _ = fmt.Fprintln(g.Out, "  Marked done.")
 						goto nextPlace
 					case "s":
@@ -183,7 +185,7 @@ func newGMapsAssistCmd(g *GlobalOptions) *cobra.Command {
 					case "q":
 						return nil
 					default:
-						_, _ = fmt.Fprintln(g.Out, "  Unknown choice; enter o, c, f, d, s, or q.")
+						_, _ = fmt.Fprintln(g.Out, "  Unknown choice; enter o, r, c, f, d, s, or q.")
 					}
 				}
 			nextPlace:
@@ -203,34 +205,176 @@ func newGMapsAssistCmd(g *GlobalOptions) *cobra.Command {
 	return cmd
 }
 
-func loadProgress(path string) (*gmapsProgress, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return &gmapsProgress{}, nil
-		}
-		return nil, err
-	}
-	var prog gmapsProgress
-	if err := json.Unmarshal(data, &prog); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
-	}
-	return &prog, nil
-}
+func newGMapsUploadPhotosCmd(g *GlobalOptions) *cobra.Command {
+	var dir, browser, category string
+	var photosOnly bool
+	var limit, placeID int
 
-func saveProgress(path string, done map[int]bool) error {
-	ids := make([]int, 0, len(done))
-	for id, ok := range done {
-		if ok {
-			ids = append(ids, id)
-		}
+	cmd := &cobra.Command{
+		Use:   "upload-photos",
+		Short: "[experimental] Batch-upload exported photos to Google Maps via CUA browser automation",
+		Long: "Experimental: uses cua-driver macOS Accessibility automation to open each pending place's\n" +
+			"Google Maps page in your signed-in browser, click '+ Add photos & videos', upload its local\n" +
+			"photos (without posting a rating or review), verify confirmation, and save gmaps-progress.json.\n\n" +
+			"By default (--photos-only=true), places with written Beli review notes are skipped so you can\n" +
+			"post written reviews separately. Requires macOS, cua-driver on PATH, and a signed-in browser.",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := safety.Check(safety.TierMutation, g.ReadOnly, g.DryRun, g.Confirm); err != nil {
+				return err
+			}
+
+			ds, err := export.LoadDataset(dir)
+			if err != nil {
+				return err
+			}
+			prog, err := export.LoadProgress(dir)
+			if err != nil {
+				return err
+			}
+			doneSet := make(map[int]bool, len(prog.CompletedBusinessIDs))
+			for _, id := range prog.CompletedBusinessIDs {
+				doneSet[id] = true
+			}
+
+			queue := gmaps.FilterQueue(ds, doneSet, gmaps.QueueOptions{
+				PhotosOnly: photosOnly,
+				Category:   category,
+				BusinessID: placeID,
+				Limit:      limit,
+			})
+
+			totalPhotos := 0
+			for i := range queue {
+				totalPhotos += len(queue[i].Photos)
+			}
+
+			if g.DryRun {
+				mutations := make([]safety.PlannedMutation, 0, len(queue))
+				for i := range queue {
+					p := &queue[i]
+					mutations = append(mutations, safety.PlannedMutation{
+						Action: "gmaps_upload_photos",
+						Target: fmt.Sprintf("%d:%s", p.BusinessID, p.Name),
+						Payload: map[string]any{
+							"photos":    len(p.Photos),
+							"photo_dir": p.PhotoDir,
+							"url":       p.GoogleMapsURL,
+						},
+					})
+				}
+				plan := safety.Plan{
+					DryRun:           true,
+					PlannedMutations: mutations,
+				}
+				return g.emit("gmaps.upload-photos", map[string]any{
+					"experimental": true,
+					"dry_run":      true,
+					"queued":       len(queue),
+					"total_photos": totalPhotos,
+					"photos_only":  photosOnly,
+					"plan":         plan,
+				}, func() error {
+					_, _ = fmt.Fprintf(g.Out, "[experimental][dry-run] %d place(s), %d photo(s) queued (photos-only=%v)\n",
+						len(queue), totalPhotos, photosOnly)
+					for i := range queue {
+						p := &queue[i]
+						_, _ = fmt.Fprintf(g.Out, "  %2d. %-40s (%d photo(s))  id=%d\n", i+1, p.Name, len(p.Photos), p.BusinessID)
+					}
+					return nil
+				})
+			}
+
+			if len(queue) == 0 {
+				return g.emit("gmaps.upload-photos", gmaps.UploadSummary{}, func() error {
+					_, _ = fmt.Fprintln(g.Out, "No pending places with photos to upload.")
+					return nil
+				})
+			}
+
+			drv, err := gmaps.NewCUADriver()
+			if err != nil {
+				return err
+			}
+			session := fmt.Sprintf("beli-gmaps-%d", time.Now().Unix())
+			target, err := gmaps.DetectBrowser(cmd.Context(), drv, session, browser)
+			if err != nil {
+				return err
+			}
+
+			uploader := &gmaps.Uploader{
+				Driver:    drv,
+				Session:   session,
+				Target:    *target,
+				ExportDir: dir,
+			}
+			defer uploader.EndSession(cmd.Context())
+
+			if !g.JSON {
+				_, _ = fmt.Fprintf(g.Out, "[experimental] Uploading %d place(s) (%d photo(s)) via %s...\n",
+					len(queue), totalPhotos, target.AppName)
+			}
+
+			summary := gmaps.UploadSummary{
+				Browser: *target,
+				Queued:  len(queue),
+				Results: make([]gmaps.PlaceResult, 0, len(queue)),
+			}
+			for i := range queue {
+				p := &queue[i]
+				res := uploader.UploadPlace(cmd.Context(), p)
+				summary.Results = append(summary.Results, res)
+				switch res.Status {
+				case gmaps.StatusUploaded:
+					summary.Uploaded++
+					summary.Photos += res.Photos
+					doneSet[p.BusinessID] = true
+					if saveErr := export.SaveProgress(dir, doneSet); saveErr != nil {
+						return saveErr
+					}
+				case gmaps.StatusSkipped:
+					summary.Skipped++
+				case gmaps.StatusFailed:
+					summary.Failed++
+				}
+				if !g.JSON {
+					_, _ = fmt.Fprintf(g.Out, "[%d/%d] %-8s %s (%d photo(s), %.1fs) %s\n",
+						i+1, len(queue), strings.ToUpper(string(res.Status)), res.Name, res.Photos, float64(res.DurationMs)/1000, res.Detail)
+				}
+			}
+
+			_ = export.RenderHelperHTML(dir, ds)
+
+			entry := &safety.AuditEntry{
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Command:   "gmaps.upload-photos",
+				Action:    "gmaps_upload_photos",
+				Target:    dir,
+				Status:    "ok",
+			}
+			if summary.Failed > 0 {
+				entry.Status = "partial"
+			}
+			_ = safety.AppendAudit(g.auditPath(), entry)
+
+			return g.emit("gmaps.upload-photos", map[string]any{
+				"experimental": true,
+				"summary":      summary,
+			}, func() error {
+				_, _ = fmt.Fprintf(g.Out, "\nDone: %d uploaded (%d photo(s)), %d skipped, %d failed. Progress synced to gmaps-progress.json and gmaps-helper.html.\n",
+					summary.Uploaded, summary.Photos, summary.Skipped, summary.Failed)
+				return nil
+			})
+		},
 	}
-	slices.Sort(ids)
-	raw, err := json.MarshalIndent(gmapsProgress{CompletedBusinessIDs: ids}, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(raw, '\n'), 0o644)
+
+	flags := cmd.Flags()
+	flags.StringVarP(&dir, "dir", "d", "./beli-export", "export directory containing export.json and photos/")
+	flags.BoolVar(&photosOnly, "photos-only", true, "skip places that have written Beli review notes")
+	flags.StringVar(&browser, "browser", "", "macOS browser app name (default: auto-detect running browser)")
+	flags.StringVar(&category, "category", "", "filter by 3-letter Beli category (e.g. RES)")
+	flags.IntVar(&placeID, "place", 0, "upload only a single business_id")
+	flags.IntVar(&limit, "limit", 0, "maximum number of places to process in one run (0 = all)")
+	return cmd
 }
 
 func openTarget(target string) error {

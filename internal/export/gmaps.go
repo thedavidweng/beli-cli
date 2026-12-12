@@ -1,6 +1,7 @@
 package export
 
 import (
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io"
@@ -115,11 +116,12 @@ func BuildSuggestedReviewText(notes string, photos []PhotoExport) string {
 }
 
 type helperViewData struct {
-	Username   string
-	ExportedAt string
-	OutputAbs  string
-	Places     []helperPlaceView
-	Categories []string
+	Username     string
+	ExportedAt   string
+	OutputAbs    string
+	Places       []helperPlaceView
+	Categories   []string
+	SeedDoneJSON template.JS
 }
 
 type helperPlaceView struct {
@@ -160,12 +162,22 @@ func WriteGoogleMapsHelperHTML(w io.Writer, ds *Dataset, outputDir string) error
 		})
 	}
 
+	seedIDs := []int{}
+	if prog, err := LoadProgress(outputDir); err == nil && len(prog.CompletedBusinessIDs) > 0 {
+		seedIDs = prog.CompletedBusinessIDs
+	}
+	seedRaw, err := json.Marshal(seedIDs)
+	if err != nil {
+		seedRaw = []byte("[]")
+	}
+
 	data := helperViewData{
-		Username:   ds.User.Username,
-		ExportedAt: ds.ExportedAt,
-		OutputAbs:  absOut,
-		Places:     views,
-		Categories: ds.Summary.Categories,
+		Username:     ds.User.Username,
+		ExportedAt:   ds.ExportedAt,
+		OutputAbs:    absOut,
+		Places:       views,
+		Categories:   ds.Summary.Categories,
+		SeedDoneJSON: template.JS(seedRaw),
 	}
 	return helperHTMLTmpl.Execute(w, data)
 }
@@ -222,13 +234,16 @@ var helperHTMLTmpl = template.Must(template.New("gmaps-helper").Parse(`<!doctype
       {{range .Categories}}<option value="{{.}}">{{.}}</option>{{end}}
     </select>
     <select id="filter">
+      <option value="pending" selected>Pending only</option>
       <option value="all">All places</option>
-      <option value="pending">Pending only</option>
       <option value="done">Done only</option>
       <option value="notes">Has Beli notes</option>
       <option value="photos">Has photos</option>
+      <option value="photos-only">Photos only (no notes)</option>
     </select>
-    <button id="exportProgress" type="button">Save progress JSON</button>
+    <button id="importProgressBtn" type="button">Load progress</button>
+    <input id="importProgress" type="file" accept="application/json,.json" hidden>
+    <button id="exportProgress" type="button">Save progress</button>
   </div>
 </header>
 <main id="list">
@@ -269,7 +284,9 @@ var helperHTMLTmpl = template.Must(template.New("gmaps-helper").Parse(`<!doctype
 <script>
 const DONE_KEY = "beli_gmaps_done_v1";
 const DRAFT_KEY = "beli_gmaps_draft_v1";
-const done = new Set(JSON.parse(localStorage.getItem(DONE_KEY) || "[]"));
+const SEED_DONE = {{.SeedDoneJSON}};
+const done = new Set([...JSON.parse(localStorage.getItem(DONE_KEY) || "[]"), ...SEED_DONE]);
+if (SEED_DONE.length > 0) localStorage.setItem(DONE_KEY, JSON.stringify([...done]));
 const drafts = JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}");
 const toast = document.getElementById("toast");
 function notify(msg) { toast.textContent = msg; toast.classList.add("show"); setTimeout(() => toast.classList.remove("show"), 1600); }
@@ -292,6 +309,7 @@ function applyFilters() {
     if (f === "done" && !isDone) show = false;
     if (f === "notes" && el.dataset.notes !== "true") show = false;
     if (f === "photos" && el.dataset.photos !== "true") show = false;
+    if (f === "photos-only" && (el.dataset.notes === "true" || el.dataset.photos !== "true")) show = false;
     el.style.display = show ? "" : "none";
   });
 }
@@ -332,6 +350,26 @@ document.querySelectorAll(".copy-caption").forEach(btn => {
     notify("Dish caption copied");
   });
 });
+document.getElementById("importProgressBtn").addEventListener("click", () => {
+  document.getElementById("importProgress").click();
+});
+document.getElementById("importProgress").addEventListener("change", async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    const ids = Array.isArray(parsed) ? parsed : (parsed.completed_business_ids || []);
+    ids.forEach(id => done.add(Number(id)));
+    localStorage.setItem(DONE_KEY, JSON.stringify([...done]));
+    document.querySelectorAll(".done-toggle").forEach(cb => { cb.checked = done.has(Number(cb.dataset.id)); });
+    updateProgress();
+    applyFilters();
+    notify("Loaded " + ids.length + " completed place(s)");
+  } catch (_) {
+    notify("Invalid progress JSON");
+  }
+  ev.target.value = "";
+});
 document.getElementById("exportProgress").addEventListener("click", () => {
   const blob = new Blob([JSON.stringify({ completed_business_ids: [...done] }, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
@@ -339,7 +377,11 @@ document.getElementById("exportProgress").addEventListener("click", () => {
   a.download = "gmaps-progress.json";
   a.click();
 });
-["q", "cat", "filter"].forEach(id => document.getElementById(id).addEventListener("input", applyFilters));
+["q", "cat", "filter"].forEach(id => {
+  const el = document.getElementById(id);
+  el.addEventListener("input", applyFilters);
+  el.addEventListener("change", applyFilters);
+});
 updateProgress();
 applyFilters();
 </script>

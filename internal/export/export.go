@@ -445,16 +445,7 @@ func WriteOutputs(ds *Dataset, outputDir string) error {
 		return err
 	}
 
-	htmlPath := filepath.Join(outputDir, "gmaps-helper.html")
-	f, err := os.OpenFile(htmlPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return fmt.Errorf("open gmaps-helper.html: %w", err)
-	}
-	if err := WriteGoogleMapsHelperHTML(f, ds, outputDir); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("render gmaps-helper.html: %w", err)
-	}
-	return f.Close()
+	return RenderHelperHTML(outputDir, ds)
 }
 
 func writeCSV(filePath string, places []PlaceExport) error {
