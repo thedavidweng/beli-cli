@@ -182,7 +182,7 @@ func TestProgressPersistenceAndHelperSeeding(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := string(raw)
-	for _, want := range []string{`const SEED_DONE = [101,202];`, `<option value="pending" selected>Pending only</option>`, `id="importProgressBtn"`, `value="photos-only"`} {
+	for _, want := range []string{`const SEED_DONE = [101,202];`, `<option value="pending" selected>Pending only</option>`, `id="importProgressBtn"`, `value="photos-only"`, `class="score tier-hi"`} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("helper HTML missing %q", want)
 		}
