@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -83,36 +84,11 @@ func newProfileStatsCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Show app rank, streak, ranked-this-year count, score averages, and follower counts",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
+			client, uid, err := g.withUser(ctx, userID)
 			if err != nil {
 				return err
 			}
-			uid, err := g.resolveUserID(ctx, client, sess, userID)
-			if err != nil {
-				return err
-			}
-			rank, _ := client.GetAppRank(ctx, uid)
-			thisYear, _ := client.GetCountRankedThisYear(ctx, uid, year)
-			streak, _ := client.GetStreak(ctx, uid)
-			avg, _ := client.GetScoreAverage(ctx, uid)
-			followers, _ := client.GetFollowCount(ctx, uid, "followers")
-			following, _ := client.GetFollowCount(ctx, uid, "following")
-			invites, _ := client.GetInvitesRemaining(ctx, uid)
-			refLink, _ := client.GetReferralLink(ctx)
-			unread, _ := client.GetUnreadNotificationCount(ctx, uid)
-
-			stats := beli.ProfileStats{
-				UserID:           uid,
-				AppRank:          rank,
-				RankedThisYear:   thisYear,
-				Streak:           streak,
-				ScoreAverage:     avg,
-				FollowersCount:   followers,
-				FollowingCount:   following,
-				InvitesRemaining: invites,
-				ReferralLink:     refLink,
-				UnreadNotifCount: unread,
-			}
+			stats := fetchProfileStats(ctx, client, uid, year)
 			return g.emit("profile.stats", stats, func() error {
 				_, _ = fmt.Fprintf(g.Out, "App rank:        #%d\nRanked in year:  %d\nFollowers:       %d\nFollowing:       %d\nInvites left:    %d\nUnread notifs:   %d\n",
 					stats.AppRank, stats.RankedThisYear, stats.FollowersCount, stats.FollowingCount, stats.InvitesRemaining, stats.UnreadNotifCount)
@@ -126,6 +102,22 @@ func newProfileStatsCmd(g *GlobalOptions) *cobra.Command {
 	cmd.Flags().StringVar(&userID, "user", "", "target user UUID (defaults to signed-in user)")
 	cmd.Flags().IntVar(&year, "year", 0, "optional year for ranked count")
 	return cmd
+}
+
+func fetchProfileStats(ctx context.Context, client *beli.Client, uid string, year int) beli.ProfileStats {
+	stats := beli.ProfileStats{UserID: uid}
+	runFanout(
+		func() { stats.AppRank, _ = client.GetAppRank(ctx, uid) },
+		func() { stats.RankedThisYear, _ = client.GetCountRankedThisYear(ctx, uid, year) },
+		func() { stats.Streak, _ = client.GetStreak(ctx, uid) },
+		func() { stats.ScoreAverage, _ = client.GetScoreAverage(ctx, uid) },
+		func() { stats.FollowersCount, _ = client.GetFollowCount(ctx, uid, "followers") },
+		func() { stats.FollowingCount, _ = client.GetFollowCount(ctx, uid, "following") },
+		func() { stats.InvitesRemaining, _ = client.GetInvitesRemaining(ctx, uid) },
+		func() { stats.ReferralLink, _ = client.GetReferralLink(ctx) },
+		func() { stats.UnreadNotifCount, _ = client.GetUnreadNotificationCount(ctx, uid) },
+	)
+	return stats
 }
 
 func newProfileMemberCmd(g *GlobalOptions) *cobra.Command {
@@ -153,11 +145,7 @@ func newProfileReferralsCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Show your Beli referral link and remaining invites",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
-			if err != nil {
-				return err
-			}
-			uid, err := g.resolveUserID(ctx, client, sess, "")
+			client, uid, err := g.withUser(ctx, "")
 			if err != nil {
 				return err
 			}
@@ -190,20 +178,9 @@ func newSettingsCmd(g *GlobalOptions) *cobra.Command {
 		Use:   "list",
 		Short: "List your Beli user settings",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
-			if err != nil {
-				return err
-			}
-			uid, err := g.resolveUserID(ctx, client, sess, "")
-			if err != nil {
-				return err
-			}
-			res, err := client.GetUserSettings(ctx, uid)
-			if err != nil {
-				return err
-			}
-			return g.emit("settings.list", res, nil)
+			return g.runUserQuery(cmd, "settings.list", "", func(ctx context.Context, client *beli.Client, uid string) (any, error) {
+				return client.GetUserSettings(ctx, uid)
+			})
 		},
 	})
 
@@ -213,21 +190,14 @@ func newSettingsCmd(g *GlobalOptions) *cobra.Command {
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
-			if err != nil {
-				return err
-			}
-			uid, err := g.resolveUserID(ctx, client, sess, "")
+			client, uid, err := g.withUser(ctx, "")
 			if err != nil {
 				return err
 			}
 			return g.guardWrite(safety.TierMutation, "settings.set", "set_user_setting", args[0],
 				map[string]any{"user": uid, "field_name": args[0], "value": args[1]},
 				func() (any, error) { return client.SetUserSetting(ctx, uid, args[0], args[1]) },
-				func(_ any) error {
-					_, _ = fmt.Fprintf(g.Out, "Updated setting %s\n", args[0])
-					return nil
-				},
+				humanPrinter(g.Out, "Updated setting %s\n", args[0]),
 			)
 		},
 	})
