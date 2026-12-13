@@ -59,6 +59,7 @@ func TestBookmarksEmptyBodyAndGuidesFlags(t *testing.T) {
 func TestAddRankingSequenceAndUploadPhoto(t *testing.T) {
 	var seenPaths []string
 	var gotPhotoDesc string
+	var photoHits int
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenPaths = append(seenPaths, r.URL.Path)
@@ -66,6 +67,12 @@ func TestAddRankingSequenceAndUploadPhoto(t *testing.T) {
 		case "/api/add-ranking/", "/api/process-add-ranking/", "/api/check-share-post-rank/":
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		case "/api/user-business-photo/":
+			photoHits++
+			if photoHits == 1 {
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
 			if err := r.ParseMultipartForm(1 << 20); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -106,5 +113,8 @@ func TestAddRankingSequenceAndUploadPhoto(t *testing.T) {
 	}
 	if gotPhotoDesc != "Ramen" {
 		t.Fatalf("expected photo description Ramen, got %q", gotPhotoDesc)
+	}
+	if photoHits != 2 {
+		t.Fatalf("expected upload retry after HTTP 429, got %d attempts", photoHits)
 	}
 }
