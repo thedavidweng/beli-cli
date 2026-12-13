@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+
+	"github.com/thedavidweng/beli-cli/internal/beli"
 )
 
 func newSearchCmd(g *GlobalOptions) *cobra.Command {
@@ -35,18 +37,17 @@ func newSearchCmd(g *GlobalOptions) *cobra.Command {
 					_, _ = fmt.Fprintln(g.Out, "No matching places found.")
 					return nil
 				}
-				tw := tabwriter.NewWriter(g.Out, 0, 2, 2, ' ', 0)
-				_, _ = fmt.Fprintln(tw, "BIZ_ID\tCAT\tNAME\tADDRESS\tPLACE_ID")
-				for _, item := range preds {
-					p, ok := item.(map[string]any)
-					if !ok {
-						continue
+				return printTable(g.Out, "BIZ_ID\tCAT\tNAME\tADDRESS\tPLACE_ID", func(tw *tabwriter.Writer) {
+					for _, item := range preds {
+						p, ok := item.(map[string]any)
+						if !ok {
+							continue
+						}
+						sf, _ := p["structured_formatting"].(map[string]any)
+						_, _ = fmt.Fprintf(tw, "%v\t%v\t%v\t%v\t%v\n",
+							p["business"], p["default_category"], sf["main_text"], sf["secondary_text"], p["place_id"])
 					}
-					sf, _ := p["structured_formatting"].(map[string]any)
-					_, _ = fmt.Fprintf(tw, "%v\t%v\t%v\t%v\t%v\n",
-						p["business"], p["default_category"], sf["main_text"], sf["secondary_text"], p["place_id"])
-				}
-				return tw.Flush()
+				})
 			})
 		},
 	}
@@ -67,11 +68,7 @@ func newDiscoverCmd(g *GlobalOptions) *cobra.Command {
 		Short: "List trending businesses in a category",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
-			if err != nil {
-				return err
-			}
-			uid, err := g.resolveUserID(ctx, client, sess, "")
+			client, uid, err := g.withUser(ctx, "")
 			if err != nil {
 				return err
 			}
@@ -83,13 +80,12 @@ func newDiscoverCmd(g *GlobalOptions) *cobra.Command {
 				items = items[:trendLimit]
 			}
 			return g.emit("discover.trending", items, func() error {
-				tw := tabwriter.NewWriter(g.Out, 0, 2, 2, ' ', 0)
-				_, _ = fmt.Fprintln(tw, "ID\tNAME\tCITY\tCUISINES\tPLACE_ID")
-				for i := range items {
-					b := &items[i]
-					_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\n", b.ID, b.Name, b.City, strings.Join(b.Cuisines, ","), b.PlaceID)
-				}
-				return tw.Flush()
+				return printTable(g.Out, "ID\tNAME\tCITY\tCUISINES\tPLACE_ID", func(tw *tabwriter.Writer) {
+					for i := range items {
+						b := &items[i]
+						_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\n", b.ID, b.Name, b.City, strings.Join(b.Cuisines, ","), b.PlaceID)
+					}
+				})
 			})
 		},
 	}
@@ -102,20 +98,9 @@ func newDiscoverCmd(g *GlobalOptions) *cobra.Command {
 		Short: "List popular businesses in a city (e.g. \"Vancouver, BC\")",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
-			if err != nil {
-				return err
-			}
-			uid, err := g.resolveUserID(ctx, client, sess, "")
-			if err != nil {
-				return err
-			}
-			res, err := client.GetPopularInCity(ctx, uid, args[0], popCat)
-			if err != nil {
-				return err
-			}
-			return g.emit("discover.popular", res, nil)
+			return g.runUserQuery(cmd, "discover.popular", "", func(ctx context.Context, client *beli.Client, uid string) (any, error) {
+				return client.GetPopularInCity(ctx, uid, args[0], popCat)
+			})
 		},
 	}
 	popCmd.Flags().StringVar(&popCat, "category", "RES", "3-letter Beli category code")
@@ -127,24 +112,13 @@ func newDiscoverCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Find places similar to a given business ID",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := strconv.Atoi(args[0])
-			if err != nil {
-				return fmt.Errorf("invalid business_id %q: %w", args[0], err)
-			}
-			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
+			bizID, err := parseIntArg("business_id", args[0])
 			if err != nil {
 				return err
 			}
-			uid, err := g.resolveUserID(ctx, client, sess, "")
-			if err != nil {
-				return err
-			}
-			res, err := client.GetPlacesLikeThis(ctx, uid, bizID, simCat, simLimit)
-			if err != nil {
-				return err
-			}
-			return g.emit("discover.similar", res, nil)
+			return g.runUserQuery(cmd, "discover.similar", "", func(ctx context.Context, client *beli.Client, uid string) (any, error) {
+				return client.GetPlacesLikeThis(ctx, uid, bizID, simCat, simLimit)
+			})
 		},
 	}
 	simCmd.Flags().StringVar(&simCat, "category", "RES", "3-letter Beli category code")
@@ -230,6 +204,49 @@ func newDiscoverCmd(g *GlobalOptions) *cobra.Command {
 	return cmd
 }
 
+func fetchPlaceInfo(ctx context.Context, client *beli.Client, uid string, bizID int, category string) map[string]any {
+	var countRated int
+	var recScore, friendNotes, friendsBmk, dishes, bmkStatus, tagged any
+	var visits []string
+	runFanout(
+		func() { countRated, _ = client.GetBusinessCountRated(ctx, bizID) },
+		func() { recScore, _ = client.GetRecScore(ctx, uid, bizID, category) },
+		func() { friendNotes, _ = client.GetBusinessFriendText(ctx, uid, bizID) },
+		func() { friendsBmk, _ = client.GetFriendsBookmarked(ctx, uid, bizID) },
+		func() { dishes, _ = client.GetBusinessDishes(ctx, bizID) },
+		func() { bmkStatus, _ = client.GetBookmarkStatus(ctx, uid, bizID) },
+		func() { visits, _ = client.GetVisitDates(ctx, uid, bizID) },
+		func() { tagged, _ = client.GetTaggedUsers(ctx, uid, bizID) },
+	)
+	return map[string]any{
+		"business_id":        bizID,
+		"count_rated":        countRated,
+		"rec_score":          recScore,
+		"bookmark_status":    bmkStatus,
+		"visit_dates":        visits,
+		"tagged_users":       tagged,
+		"friend_notes":       friendNotes,
+		"friends_bookmarked": friendsBmk,
+		"recommended_dishes": dishes,
+	}
+}
+
+func fetchPlaceScores(ctx context.Context, client *beli.Client, uid string, bizID int) map[string]any {
+	var cnt int
+	var hist, rec any
+	runFanout(
+		func() { cnt, _ = client.GetBusinessCountRated(ctx, bizID) },
+		func() { hist, _ = client.GetBusinessHistogram(ctx, bizID) },
+		func() { rec, _ = client.GetRecScore(ctx, uid, bizID, "RES") },
+	)
+	return map[string]any{
+		"business_id": bizID,
+		"count_rated": cnt,
+		"histogram":   hist,
+		"rec_score":   rec,
+	}
+}
+
 func newPlaceCmd(g *GlobalOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "place",
@@ -242,39 +259,16 @@ func newPlaceCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Aggregate full details for a business (count rated, rec score, friend notes, dishes, bookmark status)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := strconv.Atoi(args[0])
+			bizID, err := parseIntArg("business_id", args[0])
 			if err != nil {
-				return fmt.Errorf("invalid business_id %q: %w", args[0], err)
+				return err
 			}
 			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
+			client, uid, err := g.withUser(ctx, "")
 			if err != nil {
 				return err
 			}
-			uid, err := g.resolveUserID(ctx, client, sess, "")
-			if err != nil {
-				return err
-			}
-			countRated, _ := client.GetBusinessCountRated(ctx, bizID)
-			recScore, _ := client.GetRecScore(ctx, uid, bizID, infoCat)
-			friendNotes, _ := client.GetBusinessFriendText(ctx, uid, bizID)
-			friendsBmk, _ := client.GetFriendsBookmarked(ctx, uid, bizID)
-			dishes, _ := client.GetBusinessDishes(ctx, bizID)
-			bmkStatus, _ := client.GetBookmarkStatus(ctx, uid, bizID)
-			visits, _ := client.GetVisitDates(ctx, uid, bizID)
-			tagged, _ := client.GetTaggedUsers(ctx, uid, bizID)
-
-			data := map[string]any{
-				"business_id":        bizID,
-				"count_rated":        countRated,
-				"rec_score":          recScore,
-				"bookmark_status":    bmkStatus,
-				"visit_dates":        visits,
-				"tagged_users":       tagged,
-				"friend_notes":       friendNotes,
-				"friends_bookmarked": friendsBmk,
-				"recommended_dishes": dishes,
-			}
+			data := fetchPlaceInfo(ctx, client, uid, bizID, infoCat)
 			return g.emit("place.info", data, nil)
 		},
 	}
@@ -285,9 +279,9 @@ func newPlaceCmd(g *GlobalOptions) *cobra.Command {
 		Short: "List recommended dishes for a business",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := strconv.Atoi(args[0])
+			bizID, err := parseIntArg("business_id", args[0])
 			if err != nil {
-				return fmt.Errorf("invalid business_id %q: %w", args[0], err)
+				return err
 			}
 			client, _, err := g.authenticatedClient()
 			if err != nil {
@@ -309,9 +303,9 @@ func newPlaceCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Browse community or following photos for a business",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := strconv.Atoi(args[0])
+			bizID, err := parseIntArg("business_id", args[0])
 			if err != nil {
-				return fmt.Errorf("invalid business_id %q: %w", args[0], err)
+				return err
 			}
 			ctx := cmd.Context()
 			client, sess, err := g.authenticatedClient()
@@ -346,28 +340,16 @@ func newPlaceCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Show rating count, histogram, and recommendation score for a business",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := strconv.Atoi(args[0])
+			bizID, err := parseIntArg("business_id", args[0])
 			if err != nil {
-				return fmt.Errorf("invalid business_id %q: %w", args[0], err)
+				return err
 			}
 			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
+			client, uid, err := g.withUser(ctx, "")
 			if err != nil {
 				return err
 			}
-			uid, err := g.resolveUserID(ctx, client, sess, "")
-			if err != nil {
-				return err
-			}
-			cnt, _ := client.GetBusinessCountRated(ctx, bizID)
-			hist, _ := client.GetBusinessHistogram(ctx, bizID)
-			rec, _ := client.GetRecScore(ctx, uid, bizID, "RES")
-			return g.emit("place.scores", map[string]any{
-				"business_id": bizID,
-				"count_rated": cnt,
-				"histogram":   hist,
-				"rec_score":   rec,
-			}, nil)
+			return g.emit("place.scores", fetchPlaceScores(ctx, client, uid, bizID), nil)
 		},
 	}
 
@@ -376,9 +358,9 @@ func newPlaceCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Fetch shareable Beli link for a business",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := strconv.Atoi(args[0])
+			bizID, err := parseIntArg("business_id", args[0])
 			if err != nil {
-				return fmt.Errorf("invalid business_id %q: %w", args[0], err)
+				return err
 			}
 			client, _, err := g.authenticatedClient()
 			if err != nil {

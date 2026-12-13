@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 
 	"github.com/spf13/cobra"
+
+	"github.com/thedavidweng/beli-cli/internal/beli"
 
 	"github.com/thedavidweng/beli-cli/internal/safety"
 )
@@ -20,20 +23,9 @@ func newGuidesCmd(g *GlobalOptions) *cobra.Command {
 		Use:   "list",
 		Short: "List Beli guides for yourself or another user",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
-			if err != nil {
-				return err
-			}
-			uid, err := g.resolveUserID(ctx, client, sess, listUser)
-			if err != nil {
-				return err
-			}
-			res, err := client.GetUserGuides(ctx, uid)
-			if err != nil {
-				return err
-			}
-			return g.emit("guides.list", res, nil)
+			return g.runUserQuery(cmd, "guides.list", listUser, func(ctx context.Context, client *beli.Client, uid string) (any, error) {
+				return client.GetUserGuides(ctx, uid)
+			})
 		},
 	}
 	listCmd.Flags().StringVar(&listUser, "user", "", "target user UUID (defaults to signed-in user)")
@@ -43,20 +35,9 @@ func newGuidesCmd(g *GlobalOptions) *cobra.Command {
 		Use:   "items",
 		Short: "List all venue items across your guides",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
-			if err != nil {
-				return err
-			}
-			uid, err := g.resolveUserID(ctx, client, sess, itemsUser)
-			if err != nil {
-				return err
-			}
-			res, err := client.GetUserGuideItems(ctx, uid)
-			if err != nil {
-				return err
-			}
-			return g.emit("guides.items", res, nil)
+			return g.runUserQuery(cmd, "guides.items", itemsUser, func(ctx context.Context, client *beli.Client, uid string) (any, error) {
+				return client.GetUserGuideItems(ctx, uid)
+			})
 		},
 	}
 	itemsCmd.Flags().StringVar(&itemsUser, "user", "", "target user UUID (defaults to signed-in user)")
@@ -66,24 +47,13 @@ func newGuidesCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Show one guide in full detail",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			gid, err := strconv.Atoi(args[0])
-			if err != nil {
-				return fmt.Errorf("invalid guide_id %q: %w", args[0], err)
-			}
-			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
+			gid, err := parseIntArg("guide_id", args[0])
 			if err != nil {
 				return err
 			}
-			uid, err := g.resolveUserID(ctx, client, sess, "")
-			if err != nil {
-				return err
-			}
-			res, err := client.GetUserGuideDetail(ctx, uid, gid)
-			if err != nil {
-				return err
-			}
-			return g.emit("guides.show", res, nil)
+			return g.runUserQuery(cmd, "guides.show", "", func(ctx context.Context, client *beli.Client, uid string) (any, error) {
+				return client.GetUserGuideDetail(ctx, uid, gid)
+			})
 		},
 	}
 
@@ -94,11 +64,7 @@ func newGuidesCmd(g *GlobalOptions) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
-			if err != nil {
-				return err
-			}
-			uid, err := g.resolveUserID(ctx, client, sess, "")
+			client, uid, err := g.withUser(ctx, "")
 			if err != nil {
 				return err
 			}
@@ -122,20 +88,16 @@ func newGuidesCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Add a venue to a Beli guide (requires --confirm)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			gid, err := strconv.Atoi(args[0])
-			if err != nil {
-				return fmt.Errorf("invalid guide_id %q: %w", args[0], err)
-			}
-			bizID, err := strconv.Atoi(args[1])
-			if err != nil {
-				return fmt.Errorf("invalid business_id %q: %w", args[1], err)
-			}
-			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
+			gid, err := parseIntArg("guide_id", args[0])
 			if err != nil {
 				return err
 			}
-			uid, err := g.resolveUserID(ctx, client, sess, "")
+			bizID, err := parseIntArg("business_id", args[1])
+			if err != nil {
+				return err
+			}
+			ctx := cmd.Context()
+			client, uid, err := g.withUser(ctx, "")
 			if err != nil {
 				return err
 			}
@@ -156,16 +118,12 @@ func newGuidesCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Remove a venue from your guide items (requires --confirm)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := strconv.Atoi(args[0])
-			if err != nil {
-				return fmt.Errorf("invalid business_id %q: %w", args[0], err)
-			}
-			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
+			bizID, err := parseIntArg("business_id", args[0])
 			if err != nil {
 				return err
 			}
-			uid, err := g.resolveUserID(ctx, client, sess, "")
+			ctx := cmd.Context()
+			client, uid, err := g.withUser(ctx, "")
 			if err != nil {
 				return err
 			}
@@ -234,20 +192,9 @@ func newListsCmd(g *GlobalOptions) *cobra.Command {
 		Use:   "shortlist",
 		Short: "Show your Beli shortlist",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
-			if err != nil {
-				return err
-			}
-			uid, err := g.resolveUserID(ctx, client, sess, "")
-			if err != nil {
-				return err
-			}
-			res, err := client.GetShortList(ctx, uid)
-			if err != nil {
-				return err
-			}
-			return g.emit("lists.shortlist", res, nil)
+			return g.runUserQuery(cmd, "lists.shortlist", "", func(ctx context.Context, client *beli.Client, uid string) (any, error) {
+				return client.GetShortList(ctx, uid)
+			})
 		},
 	}
 
@@ -255,20 +202,9 @@ func newListsCmd(g *GlobalOptions) *cobra.Command {
 		Use:   "challenges",
 		Short: "Show your featured list challenges and progress",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx := cmd.Context()
-			client, sess, err := g.authenticatedClient()
-			if err != nil {
-				return err
-			}
-			uid, err := g.resolveUserID(ctx, client, sess, "")
-			if err != nil {
-				return err
-			}
-			res, err := client.GetChallenges(ctx, uid)
-			if err != nil {
-				return err
-			}
-			return g.emit("lists.challenges", res, nil)
+			return g.runUserQuery(cmd, "lists.challenges", "", func(ctx context.Context, client *beli.Client, uid string) (any, error) {
+				return client.GetChallenges(ctx, uid)
+			})
 		},
 	}
 
