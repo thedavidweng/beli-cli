@@ -3,6 +3,7 @@ package gmaps
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,13 +14,17 @@ import (
 )
 
 type fakeDriver struct {
-	calls        []string
-	openedURLs   []string
-	copied       []string
-	windows      []BrowserWindow
-	openStage    int
-	whereVal     string
-	hasAddButton bool
+	calls             []string
+	openedURLs        []string
+	copied            []string
+	windows           []BrowserWindow
+	openStage         int
+	whereVal          string
+	hasAddButton      bool
+	noInitialAddFrame bool
+	frameAfterScroll  bool
+	scrollCount       int
+	clickedTokens     []string
 }
 
 func (f *fakeDriver) Call(_ context.Context, tool string, args, out any) error {
@@ -57,12 +62,20 @@ func (f *fakeDriver) Call(_ context.Context, tool string, args, out any) error {
 			resp = windowStateResp{Elements: []axElement{
 				{Role: "AXButton", Label: "Cancel", ElementToken: "s:cancel"},
 			}}
+		case strings.Contains(q, "CloseButton|Cancel"):
+			resp = windowStateResp{Elements: []axElement{
+				{Role: "AXButton", Label: "Close", ElementToken: "s:close-sheet"},
+			}}
 		case strings.Contains(q, "Add photos & videos"):
 			els := []axElement{{Role: "AXWebArea", Label: "Test Cafe - Google Maps"}}
 			if f.hasAddButton {
+				var frame *axFrame
+				if !f.noInitialAddFrame || (f.frameAfterScroll && f.scrollCount > 0) {
+					frame = &axFrame{X: 10, Y: 10, W: 100, H: 40}
+				}
 				els = append(els, axElement{
 					Role: "AXButton", Label: "Add photos & videos", ElementToken: "s:add",
-					Frame: &axFrame{X: 10, Y: 10, W: 100, H: 40},
+					Frame: frame,
 				})
 			}
 			resp = windowStateResp{Elements: els}
@@ -80,8 +93,11 @@ func (f *fakeDriver) Call(_ context.Context, tool string, args, out any) error {
 		default:
 			resp = windowStateResp{Elements: []axElement{{Role: "AXWebArea", Label: "Test Cafe - Google Maps"}}}
 		}
+	case "scroll":
+		f.scrollCount++
 	case "click":
 		tok, _ := m["element_token"].(string)
+		f.clickedTokens = append(f.clickedTokens, tok)
 		if tok == "s:add" {
 			f.openStage = 1
 		}
@@ -218,5 +234,92 @@ func TestUploadPlaceSuccessAndSafetyGuards(t *testing.T) {
 	resSkip := u.UploadPlace(context.Background(), &place)
 	if resSkip.Status != StatusSkipped {
 		t.Fatalf("expected skipped when button missing, got %+v", resSkip)
+	}
+}
+
+func TestScrollButtonIntoView(t *testing.T) {
+	drv := &fakeDriver{
+		hasAddButton:      true,
+		noInitialAddFrame: true,
+		frameAfterScroll:  true,
+	}
+	u := &Uploader{
+		Driver:  drv,
+		Session: "test",
+		Target:  BrowserTarget{AppName: "Dia", PID: 100, WindowID: 10},
+	}
+	initial := &axElement{Role: "AXButton", Label: "Add photos & videos", ElementToken: "s:add"}
+
+	got, err := u.scrollButtonIntoView(context.Background(), initial, "")
+	if err != nil {
+		t.Fatalf("scrollButtonIntoView: %v", err)
+	}
+	if got.Frame == nil {
+		t.Fatalf("expected framed button after scroll: %+v", got)
+	}
+	if drv.scrollCount == 0 {
+		t.Fatal("expected scroll RPC")
+	}
+}
+
+func TestCloseStraySheetsDismissesUntitledSheet(t *testing.T) {
+	drv := &fakeDriver{
+		windows: []BrowserWindow{
+			{PID: 100, WindowID: 201, AppName: "Dia", Title: "", IsOnScreen: true},
+		},
+	}
+	u := &Uploader{
+		Driver:  drv,
+		Session: "test",
+		Target:  BrowserTarget{AppName: "Dia", PID: 100, WindowID: 10},
+	}
+
+	u.closeStraySheets(context.Background())
+	for _, tok := range drv.clickedTokens {
+		if tok == "s:close-sheet" {
+			return
+		}
+	}
+	t.Fatalf("expected stray sheet close click, got %v", drv.clickedTokens)
+}
+
+func TestFolderMatchesUnicodeNormalizationSuffix(t *testing.T) {
+	nfd := "Café-42"
+	nfc := "Café-42"
+	if nfd == nfc {
+		t.Fatal("test strings unexpectedly equal")
+	}
+	if !folderMatches(nfd, nfc, 42) {
+		t.Fatalf("expected APFS normalization-tolerant match for %q and %q", nfd, nfc)
+	}
+	if folderMatches("other-42", nfc, 0) {
+		t.Fatal("business ID zero must not enable suffix matching")
+	}
+	if folderMatches("other-43", nfc, 42) {
+		t.Fatal("different suffixes must not match")
+	}
+}
+
+type contextSleepDriver struct {
+	*fakeDriver
+}
+
+func (d *contextSleepDriver) Sleep(ctx context.Context, _ time.Duration) error {
+	return ctx.Err()
+}
+
+func TestPollingExitsOnCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	drv := &contextSleepDriver{fakeDriver: &fakeDriver{}}
+	u := &Uploader{
+		Driver:  drv,
+		Session: "test",
+		Target:  BrowserTarget{AppName: "Dia", PID: 100, WindowID: 10},
+	}
+
+	_, err := u.waitForPostReady(ctx, 1)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
