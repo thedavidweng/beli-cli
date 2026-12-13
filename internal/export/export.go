@@ -2,20 +2,12 @@ package export
 
 import (
 	"context"
-	"encoding/csv"
-	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
-	"path"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
-	"unicode"
 
 	"github.com/thedavidweng/beli-cli/internal/beli"
 )
@@ -131,7 +123,7 @@ func Run(ctx context.Context, src BeliSource, opts *Options) (*Dataset, error) {
 	}
 
 	labelsByBiz := make(map[int][]string, len(scores))
-	catSet := make(map[string]struct{})
+	catSet := make(map[string]struct{}, len(scores))
 	for _, s := range scores {
 		if s.Category != "" {
 			catSet[s.Category] = struct{}{}
@@ -150,32 +142,9 @@ func Run(ctx context.Context, src BeliSource, opts *Options) (*Dataset, error) {
 	}
 
 	categories := resolveCategories(cfg.Categories, catSet)
-
-	var rankings []beli.Ranking
-	var bookmarks []beli.Bookmark
-	for _, cat := range categories {
-		rk, err := src.GetRankings(ctx, user.ID, cat)
-		if err != nil {
-			return nil, fmt.Errorf("fetch rankings for %s: %w", cat, err)
-		}
-		rankings = append(rankings, rk...)
-
-		if cfg.IncludeBookmarks {
-			bm, err := src.GetBookmarks(ctx, user.ID, cat)
-			if err != nil {
-				return nil, fmt.Errorf("fetch bookmarks for %s: %w", cat, err)
-			}
-			bookmarks = append(bookmarks, bm...)
-		}
-	}
-
-	photos, err := src.GetUserPhotos(ctx, user.ID)
+	rankings, bookmarks, photos, notes, err := fetchExportData(ctx, src, user.ID, categories, cfg.IncludeBookmarks, cfg.Concurrency)
 	if err != nil {
-		return nil, fmt.Errorf("fetch photos: %w", err)
-	}
-	notes, err := src.GetUserNotes(ctx, user.ID, "NOTES")
-	if err != nil {
-		return nil, fmt.Errorf("fetch notes: %w", err)
+		return nil, err
 	}
 
 	ds := Assemble(user, rankings, labelsByBiz, photos, notes, bookmarks, categories, &cfg)
@@ -198,185 +167,130 @@ func Run(ctx context.Context, src BeliSource, opts *Options) (*Dataset, error) {
 	return ds, nil
 }
 
-func resolveCategories(requested []string, discovered map[string]struct{}) []string {
-	if len(requested) > 0 {
-		out := make([]string, 0, len(requested))
-		seen := make(map[string]struct{}, len(requested))
-		for _, c := range requested {
-			norm := strings.ToUpper(strings.TrimSpace(c))
-			if norm == "" {
-				continue
-			}
-			if _, ok := seen[norm]; !ok {
-				seen[norm] = struct{}{}
-				out = append(out, norm)
-			}
-		}
-		sort.Strings(out)
-		return out
-	}
-	out := make([]string, 0, len(discovered))
-	for c := range discovered {
-		out = append(out, c)
-	}
-	sort.Strings(out)
-	return out
+type exportFetchKind uint8
+
+const (
+	fetchRankings exportFetchKind = iota
+	fetchBookmarks
+	fetchPhotos
+	fetchNotes
+)
+
+type exportFetchJob struct {
+	index         int
+	categoryIndex int
+	category      string
+	kind          exportFetchKind
 }
 
-func Assemble(
-	user *beli.User,
-	rankings []beli.Ranking,
-	labelsByBiz map[int][]string,
-	photos []beli.Photo,
-	notes []beli.TextNote,
-	bookmarks []beli.Bookmark,
-	categories []string,
-	opts *Options,
-) *Dataset {
-	notesByBiz := make(map[int][]beli.TextNote)
-	for _, n := range notes {
-		if n.EndDT != nil && strings.TrimSpace(*n.EndDT) != "" {
-			continue
+type exportFetchResult struct {
+	job       exportFetchJob
+	rankings  []beli.Ranking
+	bookmarks []beli.Bookmark
+	photos    []beli.Photo
+	notes     []beli.TextNote
+	err       error
+}
+
+func fetchExportData(ctx context.Context, src BeliSource, userID string, categories []string, includeBookmarks bool, concurrency int) ([]beli.Ranking, []beli.Bookmark, []beli.Photo, []beli.TextNote, error) {
+	jobs := make([]exportFetchJob, 0, len(categories)*2+2)
+	for i, cat := range categories {
+		jobs = append(jobs, exportFetchJob{categoryIndex: i, category: cat, kind: fetchRankings})
+		if includeBookmarks {
+			jobs = append(jobs, exportFetchJob{categoryIndex: i, category: cat, kind: fetchBookmarks})
 		}
-		if strings.TrimSpace(n.Value) == "" {
-			continue
-		}
-		notesByBiz[n.Business] = append(notesByBiz[n.Business], n)
+	}
+	jobs = append(jobs,
+		exportFetchJob{kind: fetchPhotos},
+		exportFetchJob{kind: fetchNotes},
+	)
+	for i := range jobs {
+		jobs[i].index = i
 	}
 
-	photosByBiz := make(map[int][]beli.Photo)
-	for i := range photos {
-		p := &photos[i]
-		if p.Status != "" && !strings.EqualFold(p.Status, "ACTIVE") {
-			continue
-		}
-		if p.BestImageURL() == "" {
-			continue
-		}
-		photosByBiz[p.Business] = append(photosByBiz[p.Business], *p)
-	}
-
-	places := make([]PlaceExport, 0, len(rankings))
-	var placesWithNotes, placesWithPhotos, totalPhotos int
-
-	for i := range rankings {
-		r := &rankings[i]
-		b := &r.Business
-		score := r.Value
-		if r.Score != nil {
-			score = *r.Score
-		}
-
-		bizNotes := notesByBiz[b.ID]
-		sort.Slice(bizNotes, func(i, j int) bool { return bizNotes[i].StartDT < bizNotes[j].StartDT })
-		noteParts := make([]string, 0, len(bizNotes))
-		for _, n := range bizNotes {
-			noteParts = append(noteParts, strings.TrimSpace(n.Value))
-		}
-		joinedNotes := strings.Join(noteParts, "\n\n")
-
-		bizPhotos := photosByBiz[b.ID]
-		sort.Slice(bizPhotos, func(i, j int) bool {
-			if bizPhotos[i].Order != bizPhotos[j].Order {
-				return bizPhotos[i].Order < bizPhotos[j].Order
+	workerCount := min(concurrency, len(jobs))
+	jobCh := make(chan exportFetchJob)
+	resultCh := make(chan exportFetchResult, len(jobs))
+	var wg sync.WaitGroup
+	for range workerCount {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobCh {
+				res := exportFetchResult{job: job}
+				switch job.kind {
+				case fetchRankings:
+					res.rankings, res.err = src.GetRankings(ctx, userID, job.category)
+					if res.err != nil {
+						res.err = fmt.Errorf("fetch rankings for %s: %w", job.category, res.err)
+					}
+				case fetchBookmarks:
+					res.bookmarks, res.err = src.GetBookmarks(ctx, userID, job.category)
+					if res.err != nil {
+						res.err = fmt.Errorf("fetch bookmarks for %s: %w", job.category, res.err)
+					}
+				case fetchPhotos:
+					res.photos, res.err = src.GetUserPhotos(ctx, userID)
+					if res.err != nil {
+						res.err = fmt.Errorf("fetch photos: %w", res.err)
+					}
+				case fetchNotes:
+					res.notes, res.err = src.GetUserNotes(ctx, userID, "NOTES")
+					if res.err != nil {
+						res.err = fmt.Errorf("fetch notes: %w", res.err)
+					}
+				}
+				resultCh <- res
 			}
-			return bizPhotos[i].ID < bizPhotos[j].ID
-		})
+		}()
+	}
+	for _, job := range jobs {
+		jobCh <- job
+	}
+	close(jobCh)
+	wg.Wait()
+	close(resultCh)
 
-		if opts.OnlyWithContent && joinedNotes == "" && len(bizPhotos) == 0 {
+	rankingsByCat := make([][]beli.Ranking, len(categories))
+	bookmarksByCat := make([][]beli.Bookmark, len(categories))
+	errs := make([]error, len(jobs))
+	var photos []beli.Photo
+	var notes []beli.TextNote
+	for res := range resultCh {
+		if res.err != nil {
+			errs[res.job.index] = res.err
 			continue
 		}
-
-		dirSlug := fmt.Sprintf("%s-%d", Slugify(b.Name), b.ID)
-		photoDir := ""
-		exportedPhotos := make([]PhotoExport, 0, len(bizPhotos))
-		if len(bizPhotos) > 0 {
-			photoDir = path.Join("photos", dirSlug)
-			for idx := range bizPhotos {
-				p := &bizPhotos[idx]
-				rawURL := p.BestImageURL()
-				ext := photoExt(rawURL)
-				relPath := path.Join(photoDir, fmt.Sprintf("%02d-%d%s", idx+1, p.ID, ext))
-				exportedPhotos = append(exportedPhotos, PhotoExport{
-					ID:           p.ID,
-					Order:        p.Order,
-					Description:  strings.TrimSpace(p.Description),
-					FavoriteDish: bool(p.FavoriteDish),
-					CreatedAt:    p.CreatedAt,
-					ImageURL:     rawURL,
-					LocalPath:    relPath,
-				})
-			}
+		switch res.job.kind {
+		case fetchRankings:
+			rankingsByCat[res.job.categoryIndex] = res.rankings
+		case fetchBookmarks:
+			bookmarksByCat[res.job.categoryIndex] = res.bookmarks
+		case fetchPhotos:
+			photos = res.photos
+		case fetchNotes:
+			notes = res.notes
 		}
-
-		if joinedNotes != "" {
-			placesWithNotes++
+	}
+	for _, err := range errs {
+		if err != nil {
+			return nil, nil, nil, nil, err
 		}
-		if len(exportedPhotos) > 0 {
-			placesWithPhotos++
-			totalPhotos += len(exportedPhotos)
-		}
-
-		places = append(places, PlaceExport{
-			BusinessID:               b.ID,
-			PlaceID:                  b.PlaceID,
-			Name:                     b.Name,
-			Category:                 r.Category,
-			City:                     b.City,
-			Neighborhood:             b.Neighborhood,
-			Country:                  b.Country,
-			Lat:                      b.Lat,
-			Lng:                      b.Lng,
-			Price:                    b.Price,
-			Cuisines:                 b.Cuisines,
-			Website:                  b.Website,
-			PhoneNumber:              b.PhoneNumber,
-			Score:                    score,
-			Labels:                   labelsByBiz[b.ID],
-			VisitDates:               r.VisitDates,
-			LatestVisitDate:          r.LatestVisitDate,
-			CreatedAt:                r.CreatedAt,
-			Notes:                    joinedNotes,
-			PhotoDir:                 photoDir,
-			Photos:                   exportedPhotos,
-			GoogleMapsURL:            GoogleMapsPlaceURL(b.PlaceID, b.Lat, b.Lng, b.Name),
-			GoogleMapsWriteReviewURL: GoogleMapsWriteReviewURL(b.PlaceID),
-			SuggestedStars:           ScoreToStars(score, opts.StarThresholds),
-			SuggestedReviewText:      BuildSuggestedReviewText(joinedNotes, exportedPhotos),
-		})
 	}
 
-	sort.Slice(places, func(i, j int) bool {
-		if places[i].Score != places[j].Score {
-			return places[i].Score > places[j].Score
-		}
-		return places[i].Name < places[j].Name
-	})
-
-	homeCity := ""
-	if user.HomeCity != nil {
-		homeCity = *user.HomeCity
+	totalRankings := 0
+	totalBookmarks := 0
+	for i := range categories {
+		totalRankings += len(rankingsByCat[i])
+		totalBookmarks += len(bookmarksByCat[i])
 	}
-
-	return &Dataset{
-		ExportedAt: time.Now().UTC().Format(time.RFC3339),
-		User: UserSummary{
-			ID:       user.ID,
-			Username: user.Username,
-			FullName: user.FullName,
-			HomeCity: homeCity,
-		},
-		Summary: Summary{
-			TotalPlaces:      len(places),
-			PlacesWithNotes:  placesWithNotes,
-			PlacesWithPhotos: placesWithPhotos,
-			TotalPhotos:      totalPhotos,
-			TotalBookmarks:   len(bookmarks),
-			Categories:       categories,
-		},
-		Places:    places,
-		Bookmarks: bookmarks,
+	rankings := make([]beli.Ranking, 0, totalRankings)
+	bookmarks := make([]beli.Bookmark, 0, totalBookmarks)
+	for i := range categories {
+		rankings = append(rankings, rankingsByCat[i]...)
+		bookmarks = append(bookmarks, bookmarksByCat[i]...)
 	}
+	return rankings, bookmarks, photos, notes, nil
 }
 
 type photoJob struct {
@@ -429,116 +343,4 @@ func downloadAllPhotos(ctx context.Context, src BeliSource, ds *Dataset, outputD
 	ds.Summary.DownloadedPhotos = int(downloaded.Load())
 	ds.Summary.SkippedPhotos = int(skipped.Load())
 	ds.Summary.FailedPhotos = int(failed.Load())
-}
-
-func WriteOutputs(ds *Dataset, outputDir string) error {
-	jsonPath := filepath.Join(outputDir, "export.json")
-	raw, err := json.MarshalIndent(ds, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal export.json: %w", err)
-	}
-	if err := os.WriteFile(jsonPath, append(raw, '\n'), 0o644); err != nil {
-		return fmt.Errorf("write export.json: %w", err)
-	}
-
-	if err := writeCSV(filepath.Join(outputDir, "reviews.csv"), ds.Places); err != nil {
-		return err
-	}
-
-	return RenderHelperHTML(outputDir, ds)
-}
-
-func writeCSV(filePath string, places []PlaceExport) error {
-	f, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return fmt.Errorf("open reviews.csv: %w", err)
-	}
-	w := csv.NewWriter(f)
-	header := []string{
-		"business_id", "name", "category", "city", "country", "place_id",
-		"beli_score", "suggested_stars", "latest_visit_date", "notes",
-		"photo_count", "photo_dir", "suggested_review_text", "google_maps_url", "google_maps_write_review_url",
-	}
-	if err := w.Write(header); err != nil {
-		_ = f.Close()
-		return err
-	}
-	for i := range places {
-		p := &places[i]
-		row := []string{
-			strconv.Itoa(p.BusinessID),
-			p.Name,
-			p.Category,
-			p.City,
-			p.Country,
-			p.PlaceID,
-			strconv.FormatFloat(p.Score, 'f', 1, 64),
-			strconv.Itoa(p.SuggestedStars),
-			p.LatestVisitDate,
-			p.Notes,
-			strconv.Itoa(len(p.Photos)),
-			p.PhotoDir,
-			p.SuggestedReviewText,
-			p.GoogleMapsURL,
-			p.GoogleMapsWriteReviewURL,
-		}
-		if err := w.Write(row); err != nil {
-			_ = f.Close()
-			return err
-		}
-	}
-	w.Flush()
-	if err := w.Error(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
-}
-
-func LoadDataset(exportDir string) (*Dataset, error) {
-	data, err := os.ReadFile(filepath.Join(exportDir, "export.json"))
-	if err != nil {
-		return nil, fmt.Errorf("read export.json: %w", err)
-	}
-	var ds Dataset
-	if err := json.Unmarshal(data, &ds); err != nil {
-		return nil, fmt.Errorf("parse export.json: %w", err)
-	}
-	return &ds, nil
-}
-
-func Slugify(s string) string {
-	var b strings.Builder
-	prevDash := false
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-			prevDash = false
-		} else if !prevDash && b.Len() > 0 {
-			b.WriteByte('-')
-			prevDash = true
-		}
-	}
-	out := strings.Trim(b.String(), "-")
-	if out == "" {
-		return "place"
-	}
-	if runes := []rune(out); len(runes) > 64 {
-		out = strings.TrimRight(string(runes[:64]), "-")
-	}
-	return out
-}
-
-func photoExt(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return ".jpg"
-	}
-	ext := strings.ToLower(path.Ext(u.Path))
-	switch ext {
-	case ".jpg", ".jpeg", ".png", ".webp", ".heic":
-		return ext
-	default:
-		return ".jpg"
-	}
 }

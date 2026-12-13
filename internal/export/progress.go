@@ -1,6 +1,7 @@
 package export
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,9 +55,14 @@ func RenderHelperHTML(exportDir string, ds *Dataset) error {
 	if err != nil {
 		return fmt.Errorf("open gmaps-helper.html: %w", err)
 	}
-	if err := WriteGoogleMapsHelperHTML(f, ds, exportDir); err != nil {
+	bw := bufio.NewWriterSize(f, outputBufferSize)
+	if err := WriteGoogleMapsHelperHTML(bw, ds, exportDir); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("render gmaps-helper.html: %w", err)
+	}
+	if err := bw.Flush(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write gmaps-helper.html: %w", err)
 	}
 	return f.Close()
 }

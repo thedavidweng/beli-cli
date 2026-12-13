@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/thedavidweng/beli-cli/internal/beli"
@@ -51,6 +53,77 @@ func (f *fakeSource) DownloadFile(_ context.Context, _, dstPath string) (bool, e
 	}
 	f.downloads++
 	return true, nil
+}
+
+type concurrentSource struct {
+	fakeSource
+	active atomic.Int32
+	peak   atomic.Int32
+}
+
+func (s *concurrentSource) track() func() {
+	n := s.active.Add(1)
+	for {
+		old := s.peak.Load()
+		if n <= old || s.peak.CompareAndSwap(old, n) {
+			break
+		}
+	}
+	return func() { s.active.Add(-1) }
+}
+
+func (s *concurrentSource) pause() {
+	done := s.track()
+	defer done()
+	time.Sleep(10 * time.Millisecond)
+}
+
+func (s *concurrentSource) GetRankings(ctx context.Context, userID, cat string) ([]beli.Ranking, error) {
+	s.pause()
+	return s.fakeSource.GetRankings(ctx, userID, cat)
+}
+
+func (s *concurrentSource) GetBookmarks(_ context.Context, _, cat string) ([]beli.Bookmark, error) {
+	s.pause()
+	id := 1
+	if cat == "RES" {
+		id = 2
+	}
+	return []beli.Bookmark{{ID: id, Category: cat}}, nil
+}
+
+func (s *concurrentSource) GetUserPhotos(ctx context.Context, userID string) ([]beli.Photo, error) {
+	s.pause()
+	return s.fakeSource.GetUserPhotos(ctx, userID)
+}
+
+func (s *concurrentSource) GetUserNotes(ctx context.Context, userID, field string) ([]beli.TextNote, error) {
+	s.pause()
+	return s.fakeSource.GetUserNotes(ctx, userID, field)
+}
+
+func TestRunFetchesConcurrentlyInDeterministicOrder(t *testing.T) {
+	src := &concurrentSource{fakeSource: fakeSource{
+		user: &beli.User{ID: "u-1", Username: "tester"},
+		scores: []beli.Score{
+			{BusinessID: 101, Category: "RES", Value: 9.0},
+			{BusinessID: 102, Category: "BAK", Value: 8.0},
+		},
+		rankings: map[string][]beli.Ranking{
+			"RES": {{ID: 1, Category: "RES", Value: 9.0, Business: beli.Business{ID: 101, Name: "Res"}}},
+			"BAK": {{ID: 2, Category: "BAK", Value: 8.0, Business: beli.Business{ID: 102, Name: "Bakery"}}},
+		},
+	}}
+	ds, err := Run(context.Background(), src, &Options{DryRun: true, IncludeBookmarks: true, Concurrency: 3})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if peak := src.peak.Load(); peak < 2 || peak > 3 {
+		t.Fatalf("peak concurrent fetches = %d, want 2..3", peak)
+	}
+	if len(ds.Bookmarks) != 2 || ds.Bookmarks[0].ID != 1 || ds.Bookmarks[1].ID != 2 {
+		t.Fatalf("bookmarks not in deterministic category order: %+v", ds.Bookmarks)
+	}
 }
 
 func TestScoreToStarsAndReviewBuilder(t *testing.T) {
