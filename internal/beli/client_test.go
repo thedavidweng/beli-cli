@@ -8,12 +8,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func testJWT(t *testing.T, exp time.Time) string {
+func testJWT(t testing.TB, exp time.Time) string {
 	t.Helper()
 	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256"}`))
 	body, err := json.Marshal(map[string]any{"user_id": "u-1", "exp": exp.Unix()})
@@ -102,6 +103,58 @@ func TestClientAutoRefreshAndPagination(t *testing.T) {
 	}
 	if len(notes) != 2 || notes[0].Value != "first" || notes[1].Value != "second" {
 		t.Fatalf("unexpected notes: %+v", notes)
+	}
+}
+
+func TestConcurrentAccessTokenRefresh(t *testing.T) {
+	freshToken := testJWT(t, time.Now().Add(15*time.Minute))
+	expiredToken := testJWT(t, time.Now().Add(-5*time.Minute))
+	var refreshes atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/token/refresh/":
+			refreshes.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"access": freshToken})
+		case "/api/user-scores/u-1/":
+			if r.Header.Get("Authorization") != "Bearer "+freshToken {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]Score{})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(&ClientOptions{
+		OnboardBaseURL: srv.URL,
+		APIBaseURL:     srv.URL,
+		AccessToken:    expiredToken,
+		RefreshToken:   "ref-1",
+	})
+
+	const callers = 32
+	errs := make(chan error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := c.GetUserScores(context.Background(), "u-1")
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("GetUserScores: %v", err)
+		}
+	}
+	if got := refreshes.Load(); got != 1 {
+		t.Fatalf("expected 1 refresh for concurrent callers, got %d", got)
 	}
 }
 

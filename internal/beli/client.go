@@ -62,9 +62,21 @@ type Client struct {
 
 	mu           sync.Mutex
 	accessToken  string
+	accessExpiry time.Time
 	refreshToken string
 	lastRequest  time.Time
+	refreshMu    sync.Mutex
 }
+
+var (
+	downloadBufferPool = sync.Pool{New: func() any {
+		buf := make([]byte, 32*1024)
+		return &buf
+	}}
+	jsonResponseBufferPool = sync.Pool{New: func() any {
+		return new(bytes.Buffer)
+	}}
+)
 
 func NewClient(opts *ClientOptions) *Client {
 	var cfg ClientOptions
@@ -84,7 +96,14 @@ func NewClient(opts *ClientOptions) *Client {
 		cfg.UserAgent = DefaultUserAgent
 	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+		transport := http.DefaultTransport
+		if base, ok := http.DefaultTransport.(*http.Transport); ok {
+			cloned := base.Clone()
+			cloned.MaxIdleConns = 32
+			cloned.MaxIdleConnsPerHost = 16
+			transport = cloned
+		}
+		cfg.HTTPClient = &http.Client{Transport: transport, Timeout: 30 * time.Second}
 	}
 	return &Client{
 		onboardBase:   strings.TrimRight(cfg.OnboardBaseURL, "/"),
@@ -95,6 +114,7 @@ func NewClient(opts *ClientOptions) *Client {
 		httpClient:    cfg.HTTPClient,
 		onTokenUpdate: cfg.OnTokenUpdate,
 		accessToken:   cfg.AccessToken,
+		accessExpiry:  tokenExpiry(cfg.AccessToken),
 		refreshToken:  cfg.RefreshToken,
 	}
 }
@@ -127,6 +147,7 @@ func (c *Client) Login(ctx context.Context, identifier, password string) (TokenP
 
 	c.mu.Lock()
 	c.accessToken = pair.Access
+	c.accessExpiry = tokenExpiry(pair.Access)
 	c.refreshToken = pair.Refresh
 	cb := c.onTokenUpdate
 	c.mu.Unlock()
@@ -138,6 +159,12 @@ func (c *Client) Login(ctx context.Context, identifier, password string) (TokenP
 }
 
 func (c *Client) RefreshAccessToken(ctx context.Context) (string, error) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	return c.refreshAccessToken(ctx)
+}
+
+func (c *Client) refreshAccessToken(ctx context.Context) (string, error) {
 	c.mu.Lock()
 	refresh := c.refreshToken
 	c.mu.Unlock()
@@ -159,6 +186,7 @@ func (c *Client) RefreshAccessToken(ctx context.Context) (string, error) {
 
 	c.mu.Lock()
 	c.accessToken = resp.Access
+	c.accessExpiry = tokenExpiry(resp.Access)
 	if resp.Refresh != "" {
 		c.refreshToken = resp.Refresh
 	}
@@ -172,15 +200,37 @@ func (c *Client) RefreshAccessToken(ctx context.Context) (string, error) {
 	return resp.Access, nil
 }
 
+func tokenExpiry(token string) time.Time {
+	expiry, err := auth.JWTExpiry(token)
+	if err != nil {
+		return time.Time{}
+	}
+	return expiry
+}
+
+func accessTokenValid(expiry time.Time) bool {
+	return !expiry.IsZero() && time.Now().Add(time.Minute).Before(expiry)
+}
+
 func (c *Client) ensureAccessToken(ctx context.Context) (string, error) {
 	c.mu.Lock()
-	access := c.accessToken
+	access, expiry := c.accessToken, c.accessExpiry
 	c.mu.Unlock()
 
-	if !auth.IsExpired(access, time.Minute) {
+	if accessTokenValid(expiry) {
 		return access, nil
 	}
-	return c.RefreshAccessToken(ctx)
+
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+
+	c.mu.Lock()
+	access, expiry = c.accessToken, c.accessExpiry
+	c.mu.Unlock()
+	if accessTokenValid(expiry) {
+		return access, nil
+	}
+	return c.refreshAccessToken(ctx)
 }
 
 func (c *Client) pace(ctx context.Context) error {
@@ -242,34 +292,29 @@ func (c *Client) doJSON(ctx context.Context, method, fullURL string, reqBody any
 			return fmt.Errorf("build request: %w", err)
 		}
 		// Beli rejects requests without a browser-like User-Agent and Origin header with HTTP 403.
-		req.Header.Set("Origin", c.origin)
-		req.Header.Set("User-Agent", c.userAgent)
-		req.Header.Set("Accept", "application/json")
+		c.applyDefaultHeaders(req, token)
 		if rawReq != nil {
 			req.Header.Set("Content-Type", "application/json")
-		}
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
 		}
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
 			return err
 		}
-		rawResp, readErr := io.ReadAll(resp.Body)
+		respBuf := acquireJSONResponseBuffer()
+		respBuf.Reset()
+		_, readErr := respBuf.ReadFrom(resp.Body)
 		_ = resp.Body.Close()
 		if readErr != nil {
+			releaseJSONResponseBuffer(respBuf)
 			return fmt.Errorf("read response: %w", readErr)
 		}
+		rawResp := respBuf.Bytes()
 
 		if resp.StatusCode == http.StatusTooManyRequests && attempt < maxAttempts {
-			delay := retryDelay(resp.Header.Get("Retry-After"), attempt)
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
+			releaseJSONResponseBuffer(respBuf)
+			if err := waitForRetry(ctx, resp.Header.Get("Retry-After"), attempt); err != nil {
+				return err
 			}
 			continue
 		}
@@ -279,17 +324,63 @@ func (c *Client) doJSON(ctx context.Context, method, fullURL string, reqBody any
 			if len(snippet) > 300 {
 				snippet = snippet[:300]
 			}
+			releaseJSONResponseBuffer(respBuf)
 			return &APIError{StatusCode: resp.StatusCode, Body: snippet}
 		}
 
 		if dst != nil && len(bytes.TrimSpace(rawResp)) > 0 {
-			if err := json.Unmarshal(rawResp, dst); err != nil {
+			err := json.Unmarshal(rawResp, dst)
+			releaseJSONResponseBuffer(respBuf)
+			if err != nil {
 				return fmt.Errorf("decode response from %s: %w", fullURL, err)
 			}
+		} else {
+			releaseJSONResponseBuffer(respBuf)
 		}
 		return nil
 	}
 	return errors.New("request exceeded retry limit")
+}
+
+func (c *Client) applyDefaultHeaders(req *http.Request, token string) {
+	req.Header.Set("Origin", c.origin)
+	req.Header.Set("User-Agent", c.userAgent)
+	req.Header.Set("Accept", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+}
+
+func acquireJSONResponseBuffer() *bytes.Buffer {
+	if buf, ok := jsonResponseBufferPool.Get().(*bytes.Buffer); ok {
+		return buf
+	}
+	return new(bytes.Buffer)
+}
+
+func acquireDownloadBuffer() *[]byte {
+	if buf, ok := downloadBufferPool.Get().(*[]byte); ok {
+		return buf
+	}
+	buf := make([]byte, 32*1024)
+	return &buf
+}
+
+func releaseJSONResponseBuffer(buf *bytes.Buffer) {
+	buf.Reset()
+	jsonResponseBufferPool.Put(buf)
+}
+
+func waitForRetry(ctx context.Context, retryAfter string, attempt int) error {
+	delay := retryDelay(retryAfter, attempt)
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func retryDelay(retryAfter string, attempt int) time.Duration {
@@ -334,26 +425,14 @@ func (c *Client) GetRankings(ctx context.Context, userID, category string) ([]Ra
 	u := fmt.Sprintf("%s/api/get-ranking/?user=%s&category=%s",
 		c.apiBase, url.QueryEscape(userID), url.QueryEscape(category))
 
-	var env struct {
-		Results []Ranking `json:"results"`
-	}
-	if err := c.doJSON(ctx, http.MethodGet, u, nil, true, &env); err != nil {
-		return nil, err
-	}
-	return env.Results, nil
+	return getResults[Ranking](ctx, c, u)
 }
 
 func (c *Client) GetBookmarks(ctx context.Context, userID, category string) ([]Bookmark, error) {
 	u := fmt.Sprintf("%s/api/get-bookmark/?user=%s&category=%s",
 		c.apiBase, url.QueryEscape(userID), url.QueryEscape(category))
 
-	var env struct {
-		Results []Bookmark `json:"results"`
-	}
-	if err := c.doJSON(ctx, http.MethodGet, u, nil, true, &env); err != nil {
-		return nil, err
-	}
-	return env.Results, nil
+	return getResults[Bookmark](ctx, c, u)
 }
 
 func (c *Client) GetUserPhotos(ctx context.Context, userID string) ([]Photo, error) {
@@ -361,13 +440,7 @@ func (c *Client) GetUserPhotos(ctx context.Context, userID string) ([]Photo, err
 	q.Set("user", userID)
 	u := fmt.Sprintf("%s/api/user-business-photos/?%s", c.apiBase, q.Encode())
 
-	var env struct {
-		Results []Photo `json:"results"`
-	}
-	if err := c.doJSON(ctx, http.MethodGet, u, nil, true, &env); err != nil {
-		return nil, err
-	}
-	return env.Results, nil
+	return getResults[Photo](ctx, c, u)
 }
 
 func (c *Client) GetUserNotes(ctx context.Context, userID, fieldName string) ([]TextNote, error) {
@@ -428,7 +501,9 @@ func (c *Client) DownloadFile(ctx context.Context, rawURL, dstPath string) (bool
 	if err != nil {
 		return false, err
 	}
-	_, copyErr := io.Copy(f, resp.Body)
+	buf := acquireDownloadBuffer()
+	_, copyErr := io.CopyBuffer(f, resp.Body, *buf)
+	downloadBufferPool.Put(buf)
 	closeErr := f.Close()
 	if copyErr != nil {
 		_ = os.Remove(tmp)
