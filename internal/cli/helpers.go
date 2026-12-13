@@ -45,6 +45,13 @@ func parseIntArg(name, raw string) (int, error) {
 	return v, nil
 }
 
+func humanPrinter(w io.Writer, format string, args ...any) func(any) error {
+	return func(any) error {
+		_, _ = fmt.Fprintf(w, format, args...)
+		return nil
+	}
+}
+
 func runFanout(tasks ...func()) {
 	var wg sync.WaitGroup
 	wg.Add(len(tasks))

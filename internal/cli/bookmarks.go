@@ -121,10 +121,7 @@ func newBookmarksCmd(g *GlobalOptions) *cobra.Command {
 					}
 					return map[string]any{"bookmarked": true, "business_id": bizID, "category": cat}, nil
 				},
-				func(_ any) error {
-					_, _ = fmt.Fprintf(g.Out, "Bookmarked business %d (%s)\n", bizID, cat)
-					return nil
-				},
+				humanPrinter(g.Out, "Bookmarked business %d (%s)\n", bizID, cat),
 			)
 		},
 	}
@@ -154,10 +151,7 @@ func newBookmarksCmd(g *GlobalOptions) *cobra.Command {
 					}
 					return map[string]any{"removed": true, "business_id": bizID, "category": cat}, nil
 				},
-				func(_ any) error {
-					_, _ = fmt.Fprintf(g.Out, "Removed bookmark for business %d\n", bizID)
-					return nil
-				},
+				humanPrinter(g.Out, "Removed bookmark for business %d\n", bizID),
 			)
 		},
 	}

@@ -72,10 +72,7 @@ func newPhotosCmd(g *GlobalOptions) *cobra.Command {
 				func() (any, error) {
 					return client.UploadPhoto(ctx, uid, bizID, args[1], caption, favDish)
 				},
-				func(_ any) error {
-					_, _ = fmt.Fprintf(g.Out, "Uploaded %s to business %d\n", args[1], bizID)
-					return nil
-				},
+				humanPrinter(g.Out, "Uploaded %s to business %d\n", args[1], bizID),
 			)
 		},
 	}

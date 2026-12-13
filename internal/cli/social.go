@@ -108,10 +108,7 @@ func newSocialCmd(g *GlobalOptions) *cobra.Command {
 			return g.guardWrite(safety.TierMutation, "social.follow", "follow_user", args[0],
 				map[string]string{"follower": uid, "followed": args[0]},
 				func() (any, error) { return client.FollowUser(ctx, uid, args[0]) },
-				func(_ any) error {
-					_, _ = fmt.Fprintf(g.Out, "Followed user %s\n", args[0])
-					return nil
-				},
+				humanPrinter(g.Out, "Followed user %s\n", args[0]),
 			)
 		},
 	}
@@ -133,10 +130,7 @@ func newSocialCmd(g *GlobalOptions) *cobra.Command {
 			return g.guardWrite(safety.TierDestructive, "social.unfollow", "unfollow_user", args[0],
 				map[string]any{"follow_edge_id": edgeID, "unfollow_dt": now},
 				func() (any, error) { return client.UnfollowUser(cmd.Context(), edgeID, now) },
-				func(_ any) error {
-					_, _ = fmt.Fprintf(g.Out, "Unfollowed edge %d\n", edgeID)
-					return nil
-				},
+				humanPrinter(g.Out, "Unfollowed edge %d\n", edgeID),
 			)
 		},
 	}

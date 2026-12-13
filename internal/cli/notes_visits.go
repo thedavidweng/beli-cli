@@ -70,10 +70,7 @@ func newNotesCmd(g *GlobalOptions) *cobra.Command {
 			return g.guardWrite(safety.TierMutation, "notes.set", "set_note", strconv.Itoa(bizID),
 				map[string]any{"user": uid, "business": bizID, "value": args[1]},
 				func() (any, error) { return client.SetUserNote(ctx, uid, bizID, args[1]) },
-				func(_ any) error {
-					_, _ = fmt.Fprintf(g.Out, "Saved note for business %d\n", bizID)
-					return nil
-				},
+				humanPrinter(g.Out, "Saved note for business %d\n", bizID),
 			)
 		},
 	}
@@ -100,10 +97,7 @@ func newNotesCmd(g *GlobalOptions) *cobra.Command {
 					}
 					return map[string]any{"deleted": true, "business_id": bizID}, nil
 				},
-				func(_ any) error {
-					_, _ = fmt.Fprintf(g.Out, "Cleared note for business %d\n", bizID)
-					return nil
-				},
+				humanPrinter(g.Out, "Cleared note for business %d\n", bizID),
 			)
 		},
 	}
@@ -162,10 +156,7 @@ func newVisitsCmd(g *GlobalOptions) *cobra.Command {
 			return g.guardWrite(safety.TierMutation, "visits.add", "add_visit", strconv.Itoa(bizID),
 				map[string]any{"user": uid, "business": bizID, "visit_date": args[1]},
 				func() (any, error) { return client.AddVisitDate(ctx, uid, bizID, args[1]) },
-				func(_ any) error {
-					_, _ = fmt.Fprintf(g.Out, "Recorded visit %s for business %d\n", args[1], bizID)
-					return nil
-				},
+				humanPrinter(g.Out, "Recorded visit %s for business %d\n", args[1], bizID),
 			)
 		},
 	})

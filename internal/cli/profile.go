@@ -197,10 +197,7 @@ func newSettingsCmd(g *GlobalOptions) *cobra.Command {
 			return g.guardWrite(safety.TierMutation, "settings.set", "set_user_setting", args[0],
 				map[string]any{"user": uid, "field_name": args[0], "value": args[1]},
 				func() (any, error) { return client.SetUserSetting(ctx, uid, args[0], args[1]) },
-				func(_ any) error {
-					_, _ = fmt.Fprintf(g.Out, "Updated setting %s\n", args[0])
-					return nil
-				},
+				humanPrinter(g.Out, "Updated setting %s\n", args[0]),
 			)
 		},
 	})

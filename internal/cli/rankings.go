@@ -133,10 +133,7 @@ func newRankingsCmd(g *GlobalOptions) *cobra.Command {
 					}
 					return res, nil
 				},
-				func(_ any) error {
-					_, _ = fmt.Fprintf(g.Out, "Ranked business %d in %s\n", bizID, req.Category)
-					return nil
-				},
+				humanPrinter(g.Out, "Ranked business %d in %s\n", bizID, req.Category),
 			)
 		},
 	}
@@ -167,10 +164,7 @@ func newRankingsCmd(g *GlobalOptions) *cobra.Command {
 					}
 					return map[string]any{"deleted": true, "business_id": bizID}, nil
 				},
-				func(_ any) error {
-					_, _ = fmt.Fprintf(g.Out, "Deleted ranking for business %d\n", bizID)
-					return nil
-				},
+				humanPrinter(g.Out, "Deleted ranking for business %d\n", bizID),
 			)
 		},
 	}

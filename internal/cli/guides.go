@@ -71,10 +71,7 @@ func newGuidesCmd(g *GlobalOptions) *cobra.Command {
 			return g.guardWrite(safety.TierMutation, "guides.create", "create_guide", args[0],
 				map[string]any{"name": args[0], "description": desc, "city": city, "category": cat},
 				func() (any, error) { return client.CreateUserGuide(ctx, uid, args[0], desc, city, cat) },
-				func(_ any) error {
-					_, _ = fmt.Fprintf(g.Out, "Created guide %q\n", args[0])
-					return nil
-				},
+				humanPrinter(g.Out, "Created guide %q\n", args[0]),
 			)
 		},
 	}
@@ -104,10 +101,7 @@ func newGuidesCmd(g *GlobalOptions) *cobra.Command {
 			return g.guardWrite(safety.TierMutation, "guides.add-item", "add_guide_item", fmt.Sprintf("%d:%d", gid, bizID),
 				map[string]any{"guide": gid, "business": bizID, "note": itemNote},
 				func() (any, error) { return client.AddGuideItem(ctx, uid, gid, bizID, itemNote) },
-				func(_ any) error {
-					_, _ = fmt.Fprintf(g.Out, "Added business %d to guide %d\n", bizID, gid)
-					return nil
-				},
+				humanPrinter(g.Out, "Added business %d to guide %d\n", bizID, gid),
 			)
 		},
 	}
