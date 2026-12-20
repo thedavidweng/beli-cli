@@ -31,7 +31,7 @@ func (d *pollTestDriver) Sleep(ctx context.Context, dur time.Duration) error {
 func TestPollAdaptiveProbesBeforeSleeping(t *testing.T) {
 	drv := &pollTestDriver{fakeDriver: &fakeDriver{}}
 	probes := 0
-	value, ok, err := pollAdaptive(context.Background(), drv, pollTiming{timeout: time.Second, maxAttempts: 3}, func() (int, bool) {
+	value, ok, err := pollAdaptive(context.Background(), drv, pollTiming{timeout: time.Second, maxAttempts: 3}, func(context.Context) (int, bool) {
 		probes++
 		return 42, true
 	})
@@ -45,7 +45,7 @@ func TestPollAdaptiveProbesBeforeSleeping(t *testing.T) {
 
 func TestPollAdaptiveBackoffSequence(t *testing.T) {
 	drv := &pollTestDriver{fakeDriver: &fakeDriver{}}
-	_, ok, err := pollAdaptive(context.Background(), drv, pollTiming{timeout: 5 * time.Second, maxAttempts: 6}, func() (bool, bool) {
+	_, ok, err := pollAdaptive(context.Background(), drv, pollTiming{timeout: 5 * time.Second, maxAttempts: 6}, func(context.Context) (bool, bool) {
 		return false, false
 	})
 	if err != nil {
@@ -68,7 +68,7 @@ func TestPollAdaptiveBackoffSequence(t *testing.T) {
 func TestPollAdaptiveStrictDeadline(t *testing.T) {
 	drv := &pollTestDriver{fakeDriver: &fakeDriver{}, realSleep: true}
 	started := time.Now()
-	_, ok, err := pollAdaptive(context.Background(), drv, pollTiming{timeout: 160 * time.Millisecond, maxAttempts: 10}, func() (bool, bool) {
+	_, ok, err := pollAdaptive(context.Background(), drv, pollTiming{timeout: 160 * time.Millisecond, maxAttempts: 10}, func(context.Context) (bool, bool) {
 		return false, false
 	})
 	if err != nil {
@@ -93,10 +93,29 @@ func TestPollAdaptiveContextCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	drv := &pollTestDriver{fakeDriver: &fakeDriver{}}
-	_, _, err := pollAdaptive(ctx, drv, pollTiming{timeout: time.Second, maxAttempts: 2}, func() (bool, bool) {
+	_, _, err := pollAdaptive(ctx, drv, pollTiming{timeout: time.Second, maxAttempts: 2}, func(context.Context) (bool, bool) {
 		return false, false
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestPollAdaptiveProbeUsesStageDeadline(t *testing.T) {
+	drv := &pollTestDriver{fakeDriver: &fakeDriver{}}
+	var probeDeadline time.Time
+	var hasDeadline bool
+	_, _, err := pollAdaptive(context.Background(), drv, pollTiming{timeout: 150 * time.Millisecond, maxAttempts: 1}, func(ctx context.Context) (bool, bool) {
+		probeDeadline, hasDeadline = ctx.Deadline()
+		return false, false
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasDeadline {
+		t.Fatal("probe context had no stage deadline")
+	}
+	if until := time.Until(probeDeadline); until > 150*time.Millisecond {
+		t.Fatalf("probe deadline is too late: %s", until)
 	}
 }

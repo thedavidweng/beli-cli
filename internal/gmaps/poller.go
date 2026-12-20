@@ -15,7 +15,10 @@ type pollTiming struct {
 	maxAttempts int
 }
 
-func pollAdaptive[T any](ctx context.Context, drv Driver, timing pollTiming, probe func() (T, bool)) (value T, ok bool, err error) {
+func pollAdaptive[T any](ctx context.Context, drv Driver, timing pollTiming, probe func(context.Context) (T, bool)) (value T, ok bool, err error) {
+	probeCtx, cancel := context.WithTimeout(ctx, timing.timeout)
+	defer cancel()
+
 	started := time.Now()
 	backoff := initialPollBackoff
 	for attempt := 0; attempt < timing.maxAttempts; attempt++ {
@@ -25,8 +28,11 @@ func pollAdaptive[T any](ctx context.Context, drv Driver, timing pollTiming, pro
 		if time.Since(started) >= timing.timeout {
 			break
 		}
-		if value, ok = probe(); ok {
-			return value, true, nil
+		if value, ok = probe(probeCtx); ok {
+			if time.Since(started) < timing.timeout {
+				return value, true, nil
+			}
+			return value, false, nil
 		}
 		if attempt+1 >= timing.maxAttempts {
 			break

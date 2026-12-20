@@ -123,7 +123,7 @@ type addPhotosState struct {
 
 func (u *Uploader) waitForAddPhotosButton(ctx context.Context, stage uploadStagePlan) (addBtn *axElement, overviewTok, lastLabel string, err error) {
 	state := addPhotosState{}
-	probe := func() (addPhotosState, bool) {
+	probe := func(ctx context.Context) (addPhotosState, bool) {
 		ws, probeErr := u.windowState(ctx, u.Target.WindowID, stage.query)
 		if probeErr != nil {
 			return state, false
@@ -163,7 +163,7 @@ type scrollState struct {
 
 func (u *Uploader) scrollButtonIntoView(ctx context.Context, addBtn *axElement, overviewTok string, stage uploadStagePlan) (*axElement, error) {
 	state := scrollState{button: addBtn, overviewTok: overviewTok}
-	probe := func() (scrollState, bool) {
+	probe := func(ctx context.Context) (scrollState, bool) {
 		tok := state.overviewTok
 		if tok == "" && state.button != nil {
 			tok = state.button.ElementToken
@@ -228,7 +228,7 @@ func (u *Uploader) openFileDialog(ctx context.Context, stage uploadStagePlan) (f
 	state := fileDialogState{}
 	keys := []string{"cmd", "shift", "g"}
 	sentHotkey := false
-	probe := func() (fileDialogState, bool) {
+	probe := func(ctx context.Context) (fileDialogState, bool) {
 		state = scanFileDialogWindows(u.listAppWindows(ctx))
 		if state.openWid != 0 && state.goToWid != 0 {
 			return state, true
@@ -274,7 +274,7 @@ func (u *Uploader) selectFolderPhotos(ctx context.Context, dialog fileDialogStat
 	}
 
 	state := folderSelectState{}
-	probe := func() (folderSelectState, bool) {
+	probe := func(ctx context.Context) (folderSelectState, bool) {
 		ws, probeErr := u.windowState(ctx, dialog.openWid, stage.query)
 		if probeErr != nil {
 			return state, false
@@ -308,7 +308,7 @@ func (u *Uploader) selectFolderPhotos(ctx context.Context, dialog fileDialogStat
 }
 
 func (u *Uploader) waitForPostReady(ctx context.Context, expectedPhotos int, stage uploadStagePlan) (string, error) {
-	probe := func() (string, bool) {
+	probe := func(ctx context.Context) (string, bool) {
 		ws, probeErr := u.windowState(ctx, u.Target.WindowID, stage.query)
 		if probeErr != nil {
 			return "", false
@@ -337,7 +337,7 @@ func (u *Uploader) waitForPostReady(ctx context.Context, expectedPhotos int, sta
 }
 
 func (u *Uploader) waitForConfirmation(ctx context.Context, stage uploadStagePlan) error {
-	probe := func() (bool, bool) {
+	probe := func(ctx context.Context) (bool, bool) {
 		ws, probeErr := u.windowState(ctx, u.Target.WindowID, stage.query)
 		if probeErr != nil {
 			return false, false
@@ -399,7 +399,7 @@ func (u *Uploader) closeStraySheets(ctx context.Context) {
 				}
 			}
 		}
-		probe := func() (bool, bool) {
+		probe := func(ctx context.Context) (bool, bool) {
 			for _, w := range u.listAppWindows(ctx) {
 				if w.WindowID == targetWid && w.IsOnScreen {
 					return false, false
