@@ -2,11 +2,11 @@ package export
 
 import (
 	"cmp"
-	"fmt"
-	"net/url"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -38,11 +38,6 @@ func resolveCategories(requested []string, discovered map[string]struct{}) []str
 	return out
 }
 
-type exportPhoto struct {
-	beli.Photo
-	imageURL string
-}
-
 func Assemble(
 	user *beli.User,
 	rankings []beli.Ranking,
@@ -53,34 +48,11 @@ func Assemble(
 	categories []string,
 	opts *Options,
 ) *Dataset {
-	notesByBiz := make(map[int][]beli.TextNote, len(notes))
-	for _, n := range notes {
-		if n.EndDT != nil && strings.TrimSpace(*n.EndDT) != "" {
-			continue
-		}
-		if strings.TrimSpace(n.Value) == "" {
-			continue
-		}
-		notesByBiz[n.Business] = append(notesByBiz[n.Business], n)
-	}
+	idx := buildContentIndex(photos, notes)
 
-	photosByBiz := make(map[int][]exportPhoto, len(photos))
-	for i := range photos {
-		p := &photos[i]
-		if p.Status != "" && !strings.EqualFold(p.Status, "ACTIVE") {
-			continue
-		}
-		imageURL := p.BestImageURL()
-		if imageURL == "" {
-			continue
-		}
-		photosByBiz[p.Business] = append(photosByBiz[p.Business], exportPhoto{Photo: *p, imageURL: imageURL})
-	}
-
-	places := make([]PlaceExport, 0, len(rankings))
 	var placesWithNotes, placesWithPhotos, totalPhotos int
 
-	for i := range rankings {
+	buildPlace := func(i int) *PlaceExport {
 		r := &rankings[i]
 		b := &r.Business
 		score := r.Value
@@ -88,58 +60,49 @@ func Assemble(
 			score = *r.Score
 		}
 
-		bizNotes := notesByBiz[b.ID]
-		slices.SortFunc(bizNotes, func(a, b beli.TextNote) int {
-			return strings.Compare(a.StartDT, b.StartDT)
-		})
-		noteParts := make([]string, 0, len(bizNotes))
-		for _, n := range bizNotes {
-			noteParts = append(noteParts, strings.TrimSpace(n.Value))
+		bizNotes := idx.notesFor(b.ID)
+		var notesSB strings.Builder
+		for j := range bizNotes {
+			if j > 0 {
+				notesSB.WriteString("\n\n")
+			}
+			notesSB.WriteString(strings.TrimSpace(bizNotes[j].Value))
 		}
-		joinedNotes := strings.Join(noteParts, "\n\n")
+		joinedNotes := notesSB.String()
 
-		bizPhotos := photosByBiz[b.ID]
-		slices.SortFunc(bizPhotos, func(a, b exportPhoto) int {
-			return cmp.Or(
-				cmp.Compare(a.Order, b.Order),
-				cmp.Compare(a.ID, b.ID),
-			)
-		})
-
-		if opts.OnlyWithContent && joinedNotes == "" && len(bizPhotos) == 0 {
-			continue
+		spanStart, spanEnd, hasPhotos := idx.photoSpan(b.ID)
+		photoCount := 0
+		if hasPhotos {
+			photoCount = spanEnd - spanStart
 		}
 
-		dirSlug := fmt.Sprintf("%s-%d", Slugify(b.Name), b.ID)
+		if opts.OnlyWithContent && joinedNotes == "" && photoCount == 0 {
+			return nil
+		}
+
+		dirSlug := Slugify(b.Name) + "-" + strconv.Itoa(b.ID)
 		photoDir := ""
-		exportedPhotos := make([]PhotoExport, 0, len(bizPhotos))
-		if len(bizPhotos) > 0 {
+		exportedPhotos := make([]PhotoExport, 0, photoCount)
+		if photoCount > 0 {
 			photoDir = path.Join("photos", dirSlug)
-			for idx := range bizPhotos {
-				p := &bizPhotos[idx]
-				ext := photoExt(p.imageURL)
-				relPath := path.Join(photoDir, fmt.Sprintf("%02d-%d%s", idx+1, p.ID, ext))
+			for pos := spanStart; pos < spanEnd; pos++ {
+				p := &photos[idx.photoIdx[pos]]
+				imageURL := idx.photoURLs[pos]
+				ext := photoExt(imageURL)
+				relPath := photoDir + "/" + twoDigit(pos-spanStart+1) + "-" + strconv.Itoa(p.ID) + ext
 				exportedPhotos = append(exportedPhotos, PhotoExport{
 					ID:           p.ID,
 					Order:        p.Order,
 					Description:  strings.TrimSpace(p.Description),
 					FavoriteDish: bool(p.FavoriteDish),
 					CreatedAt:    p.CreatedAt,
-					ImageURL:     p.imageURL,
+					ImageURL:     imageURL,
 					LocalPath:    relPath,
 				})
 			}
 		}
 
-		if joinedNotes != "" {
-			placesWithNotes++
-		}
-		if len(exportedPhotos) > 0 {
-			placesWithPhotos++
-			totalPhotos += len(exportedPhotos)
-		}
-
-		places = append(places, PlaceExport{
+		return &PlaceExport{
 			BusinessID:               b.ID,
 			PlaceID:                  b.PlaceID,
 			Name:                     b.Name,
@@ -165,15 +128,60 @@ func Assemble(
 			GoogleMapsWriteReviewURL: GoogleMapsWriteReviewURL(b.PlaceID),
 			SuggestedStars:           ScoreToStars(score, opts.StarThresholds),
 			SuggestedReviewText:      BuildSuggestedReviewText(joinedNotes, exportedPhotos),
-		})
+		}
 	}
 
-	slices.SortFunc(places, func(a, b PlaceExport) int {
+	results := make([]*PlaceExport, len(rankings))
+	workers := min(max(opts.Concurrency, 1), len(rankings))
+	if workers <= 1 {
+		for i := range rankings {
+			results[i] = buildPlace(i)
+		}
+	} else {
+		var wg sync.WaitGroup
+		chunk := (len(rankings) + workers - 1) / workers
+		for w := 0; w < workers; w++ {
+			lo := w * chunk
+			hi := min(lo+chunk, len(rankings))
+			if lo >= hi {
+				break
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := lo; i < hi; i++ {
+					results[i] = buildPlace(i)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	kept := make([]*PlaceExport, 0, len(results))
+	for i := range results {
+		p := results[i]
+		if p == nil {
+			continue
+		}
+		if p.Notes != "" {
+			placesWithNotes++
+		}
+		if len(p.Photos) > 0 {
+			placesWithPhotos++
+			totalPhotos += len(p.Photos)
+		}
+		kept = append(kept, p)
+	}
+
+	slices.SortFunc(kept, func(a, b *PlaceExport) int {
 		return cmp.Or(
 			cmp.Compare(b.Score, a.Score),
 			strings.Compare(a.Name, b.Name),
 		)
 	})
+	places := make([]PlaceExport, len(kept))
+	for i, p := range kept {
+		places[i] = *p
+	}
 
 	homeCity := ""
 	if user.HomeCity != nil {
@@ -229,15 +237,27 @@ func Slugify(s string) string {
 }
 
 func photoExt(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
+	pathPart := rawURL
+	if i := strings.IndexAny(pathPart, "?#"); i >= 0 {
+		pathPart = pathPart[:i]
+	}
+	dot := strings.LastIndexByte(pathPart, '.')
+	slash := strings.LastIndexByte(pathPart, '/')
+	if dot < 0 || dot < slash {
 		return ".jpg"
 	}
-	ext := strings.ToLower(path.Ext(u.Path))
+	ext := strings.ToLower(pathPart[dot:])
 	switch ext {
 	case ".jpg", ".jpeg", ".png", ".webp", ".heic":
 		return ext
 	default:
 		return ".jpg"
 	}
+}
+
+func twoDigit(n int) string {
+	if n < 10 {
+		return "0" + strconv.Itoa(n)
+	}
+	return strconv.Itoa(n)
 }
