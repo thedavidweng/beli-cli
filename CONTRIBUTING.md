@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - [Go](https://go.dev/dl/) 1.27.4 or later
-- [mise](https://mise.jdx.dev/) (installs pinned `gofumpt`, `golangci-lint`, `hk`, `jactionlint`, and `zizmor`)
+- [mise](https://mise.jdx.dev/) (installs pinned `gofumpt`, `golangci-lint`, `hk`, `arbitre`, and `zizmor`)
 
 ## Local Workflow
 
