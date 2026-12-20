@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/thedavidweng/beli-cli/internal/app"
 	"github.com/thedavidweng/beli-cli/internal/beli"
 	"github.com/thedavidweng/beli-cli/internal/safety"
 )
@@ -105,19 +106,7 @@ func newProfileStatsCmd(g *GlobalOptions) *cobra.Command {
 }
 
 func fetchProfileStats(ctx context.Context, client *beli.Client, uid string, year int) beli.ProfileStats {
-	stats := beli.ProfileStats{UserID: uid}
-	runFanout(
-		func() { stats.AppRank, _ = client.GetAppRank(ctx, uid) },
-		func() { stats.RankedThisYear, _ = client.GetCountRankedThisYear(ctx, uid, year) },
-		func() { stats.Streak, _ = client.GetStreak(ctx, uid) },
-		func() { stats.ScoreAverage, _ = client.GetScoreAverage(ctx, uid) },
-		func() { stats.FollowersCount, _ = client.GetFollowCount(ctx, uid, "followers") },
-		func() { stats.FollowingCount, _ = client.GetFollowCount(ctx, uid, "following") },
-		func() { stats.InvitesRemaining, _ = client.GetInvitesRemaining(ctx, uid) },
-		func() { stats.ReferralLink, _ = client.GetReferralLink(ctx) },
-		func() { stats.UnreadNotifCount, _ = client.GetUnreadNotificationCount(ctx, uid) },
-	)
-	return stats
+	return app.FetchProfileStats(ctx, client, uid, year)
 }
 
 func newProfileMemberCmd(g *GlobalOptions) *cobra.Command {

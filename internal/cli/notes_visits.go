@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -43,11 +42,11 @@ func newNotesCmd(g *GlobalOptions) *cobra.Command {
 				active = append(active, n)
 			}
 			return g.emit("notes.list", active, func() error {
-				return printTable(g.Out, "BIZ_ID\tDATE\tNOTE", func(tw *tabwriter.Writer) {
-					for _, n := range active {
-						_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\n", n.Business, n.StartDT, strings.ReplaceAll(strings.TrimSpace(n.Value), "\n", " "))
-					}
-				})
+				view := newTableView("BIZ_ID\tDATE\tNOTE", len(active))
+				for _, n := range active {
+					view.addRow(strconv.Itoa(n.Business), n.StartDT, strings.ReplaceAll(strings.TrimSpace(n.Value), "\n", " "))
+				}
+				return view.writeTo(g.Out)
 			})
 		},
 	}

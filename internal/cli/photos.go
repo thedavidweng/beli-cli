@@ -1,9 +1,7 @@
 package cli
 
 import (
-	"fmt"
 	"strconv"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -40,12 +38,12 @@ func newPhotosCmd(g *GlobalOptions) *cobra.Command {
 				filtered = append(filtered, *p)
 			}
 			return g.emit("photos.list", filtered, func() error {
-				return printTable(g.Out, "PHOTO_ID\tBIZ_ID\tFAV\tDESCRIPTION\tURL", func(tw *tabwriter.Writer) {
-					for i := range filtered {
-						p := &filtered[i]
-						_, _ = fmt.Fprintf(tw, "%d\t%d\t%v\t%s\t%s\n", p.ID, p.Business, bool(p.FavoriteDish), p.Description, p.BestImageURL())
-					}
-				})
+				view := newTableView("PHOTO_ID\tBIZ_ID\tFAV\tDESCRIPTION\tURL", len(filtered))
+				for i := range filtered {
+					p := &filtered[i]
+					view.addRow(strconv.Itoa(p.ID), strconv.Itoa(p.Business), strconv.FormatBool(bool(p.FavoriteDish)), p.Description, p.BestImageURL())
+				}
+				return view.writeTo(g.Out)
 			})
 		},
 	}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"strconv"
-	"sync"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -50,18 +49,6 @@ func humanPrinter(w io.Writer, format string, args ...any) func(any) error {
 		_, _ = fmt.Fprintf(w, format, args...)
 		return nil
 	}
-}
-
-func runFanout(tasks ...func()) {
-	var wg sync.WaitGroup
-	wg.Add(len(tasks))
-	for _, task := range tasks {
-		go func() {
-			defer wg.Done()
-			task()
-		}()
-	}
-	wg.Wait()
 }
 
 func printTable(w io.Writer, header string, rows func(*tabwriter.Writer)) error {

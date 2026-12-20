@@ -110,6 +110,10 @@ func ReadAudit(path string, limit int) ([]AuditEntry, error) {
 	}
 	defer func() { _ = f.Close() }()
 
+	if limit > 0 {
+		return readAuditTail(f, limit)
+	}
+
 	var all []AuditEntry
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
