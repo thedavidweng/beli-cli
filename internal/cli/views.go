@@ -64,9 +64,11 @@ func (v *tableView) addRow(cells ...string) {
 }
 
 // columnWidths scans assembled TSV lines and returns the maximum rune width
-// per column position.
+// per column position. The slice covers every column position present in the
+// input, including extra columns produced by tab characters embedded in cell
+// content (which the projection never emits, but tolerates).
 func columnWidths(tsv []byte, maxcol int) []int {
-	widths := make([]int, maxcol)
+	widths := make([]int, 0, maxcol)
 	for len(tsv) > 0 {
 		nl := bytes.IndexByte(tsv, '\n')
 		var line []byte
@@ -86,10 +88,11 @@ func columnWidths(tsv []byte, maxcol int) []int {
 			} else {
 				cellB = line[:end]
 			}
-			if col < maxcol {
-				if w := utf8.RuneCount(cellB); w > widths[col] {
-					widths[col] = w
-				}
+			for len(widths) <= col {
+				widths = append(widths, 0)
+			}
+			if w := utf8.RuneCount(cellB); w > widths[col] {
+				widths[col] = w
 			}
 			col++
 			if end < 0 {

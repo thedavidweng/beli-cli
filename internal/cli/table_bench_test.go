@@ -105,6 +105,19 @@ func TestTableViewEmptyAndNoHeader(t *testing.T) {
 	}
 }
 
+func TestTableViewEmbeddedTabsDoNotPanic(t *testing.T) {
+	view := newTableView("BIZ_ID\tDATE\tNOTE", 2)
+	view.addRow("1", "2026-01-01", "note with\t\ttwo tabs")
+	view.addRow("2", "2026-01-02", "plain")
+	var out bytes.Buffer
+	if err := view.writeTo(&out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "note with") {
+		t.Fatalf("expected row content in output, got %q", out.String())
+	}
+}
+
 func TestLowerNeedle(t *testing.T) {
 	if newLowerNeedle("  ").active() {
 		t.Fatal("blank needle should be inactive")
