@@ -57,14 +57,14 @@ func TestUploadCallBudget(t *testing.T) {
 	}
 
 	const baselineCalls = 21
-	const steadyStateCallFloor = 13
+	const steadyStateCallFloor = 14
 	calls := len(drv.calls)
 	if calls > steadyStateCallFloor {
 		t.Fatalf("steady-state Driver.Call count regression: got %d calls/upload, floor is %d (baseline %d)", calls, steadyStateCallFloor, baselineCalls)
 	}
 	reduction := 1 - float64(calls)/baselineCalls
-	if reduction < 0.38 {
-		t.Fatalf("Driver.Call reduction regressed: got %.1f%%, want at least 38%% (13-call interaction floor)", reduction*100)
+	if reduction < 0.33 {
+		t.Fatalf("Driver.Call reduction regressed: got %.1f%%, want at least 33%% (14-call readiness-checked interaction floor)", reduction*100)
 	}
 
 	var sleepBudget time.Duration

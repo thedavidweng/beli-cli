@@ -190,12 +190,15 @@ func (u *Uploader) scrollButtonIntoView(ctx context.Context, addBtn *axElement, 
 		}
 		return state, state.button != nil && state.button.Frame != nil
 	}
-	state, _, err := pollAdaptive(ctx, u.Driver, pollTiming{timeout: stage.timeout, maxAttempts: stage.maxAttempts}, probe)
+	state, ok, err := pollAdaptive(ctx, u.Driver, pollTiming{timeout: stage.timeout, maxAttempts: stage.maxAttempts}, probe)
 	if err != nil {
 		return nil, err
 	}
 	if state.button == nil {
 		return nil, errors.New("add photos button disappeared after scrolling")
+	}
+	if !ok || state.button.Frame == nil {
+		return nil, errors.New("add photos button did not become visible after scrolling")
 	}
 	return state.button, nil
 }
@@ -223,21 +226,31 @@ func scanFileDialogWindows(wins []BrowserWindow) fileDialogState {
 
 func (u *Uploader) openFileDialog(ctx context.Context, stage uploadStagePlan) (fileDialogState, error) {
 	state := fileDialogState{}
+	keys := []string{"cmd", "shift", "g"}
+	sentHotkey := false
 	probe := func() (fileDialogState, bool) {
 		state = scanFileDialogWindows(u.listAppWindows(ctx))
-		return state, state.openWid != 0
+		if state.openWid != 0 && state.goToWid != 0 {
+			return state, true
+		}
+		if state.openWid != 0 && !sentHotkey {
+			if err := u.hotkey(ctx, state.openWid, keys); err == nil {
+				sentHotkey = true
+				state = scanFileDialogWindows(u.listAppWindows(ctx))
+				if state.openWid != 0 && state.goToWid != 0 {
+					return state, true
+				}
+			}
+		}
+		return state, false
 	}
 	state, ok, err := pollAdaptive(ctx, u.Driver, pollTiming{timeout: stage.timeout, maxAttempts: stage.maxAttempts}, probe)
 	if err != nil {
 		return state, err
 	}
 	if !ok {
-		return state, errors.New("open file dialog did not appear")
+		return state, errors.New("go-to-folder sheet did not appear")
 	}
-	if err := u.hotkey(ctx, state.openWid, []string{"cmd", "shift", "g"}); err != nil {
-		return state, fmt.Errorf("open Go-to-Folder sheet: %w", err)
-	}
-	state.goToWid = state.openWid
 	return state, nil
 }
 
