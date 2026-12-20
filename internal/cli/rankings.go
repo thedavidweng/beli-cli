@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -26,11 +27,7 @@ func newRankingsCmd(g *GlobalOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		ds, err := export.Run(ctx, client, &export.Options{
-			Categories:     categories,
-			DownloadPhotos: false,
-			DryRun:         true,
-		})
+		ds, err := collectRankingsDataset(ctx, client, categories, hasNotes, hasPhotos)
 		if err != nil {
 			return err
 		}
@@ -58,15 +55,29 @@ func newRankingsCmd(g *GlobalOptions) *cobra.Command {
 		}
 
 		return g.emit("rankings.list", filtered, func() error {
-			return printTable(g.Out, "BIZ_ID\tSCORE\tCAT\tNAME\tCITY\tPHOTOS\tNOTES\tPLACE_ID", func(tw *tabwriter.Writer) {
+			header := "BIZ_ID\tSCORE\tCAT\tNAME\tCITY"
+			if hasPhotos {
+				header += "\tPHOTOS"
+			}
+			if hasNotes {
+				header += "\tNOTES"
+			}
+			header += "\tPLACE_ID"
+			return printTable(g.Out, header, func(tw *tabwriter.Writer) {
 				for i := range filtered {
 					p := &filtered[i]
-					hasN := "no"
-					if p.Notes != "" {
-						hasN = "yes"
+					_, _ = fmt.Fprintf(tw, "%d\t%.1f\t%s\t%s\t%s", p.BusinessID, p.Score, p.Category, p.Name, p.City)
+					if hasPhotos {
+						_, _ = fmt.Fprintf(tw, "\t%d", len(p.Photos))
 					}
-					_, _ = fmt.Fprintf(tw, "%d\t%.1f\t%s\t%s\t%s\t%d\t%s\t%s\n",
-						p.BusinessID, p.Score, p.Category, p.Name, p.City, len(p.Photos), hasN, p.PlaceID)
+					if hasNotes {
+						hasN := "no"
+						if p.Notes != "" {
+							hasN = "yes"
+						}
+						_, _ = fmt.Fprintf(tw, "\t%s", hasN)
+					}
+					_, _ = fmt.Fprintf(tw, "\t%s\n", p.PlaceID)
 				}
 			})
 		})
@@ -171,4 +182,23 @@ func newRankingsCmd(g *GlobalOptions) *cobra.Command {
 
 	cmd.AddCommand(listCmd, addCmd, delCmd)
 	return cmd
+}
+
+// collectRankingsDataset fetches only the datasets the listing actually
+// displays: notes and photos endpoints are hit only when the corresponding
+// --has-notes / --has-photos filters are requested.
+func collectRankingsDataset(ctx context.Context, src export.BeliSource, categories []string, wantNotes, wantPhotos bool) (*export.Dataset, error) {
+	need := export.NeedRankings | export.NeedLabels
+	if wantNotes {
+		need |= export.NeedNotes
+	}
+	if wantPhotos {
+		need |= export.NeedPhotos
+	}
+	return export.Run(ctx, src, &export.Options{
+		Categories:  categories,
+		DryRun:      true,
+		DataNeed:    need,
+		Concurrency: 8,
+	})
 }

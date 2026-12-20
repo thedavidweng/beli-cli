@@ -1,10 +1,8 @@
 package export
 
 import (
-	_ "embed"
 	"encoding/json"
 	"fmt"
-	"html/template"
 	"io"
 	"net/url"
 	"path/filepath"
@@ -122,7 +120,7 @@ type helperViewData struct {
 	OutputAbs    string
 	Places       []helperPlaceView
 	Categories   []string
-	SeedDoneJSON template.JS
+	SeedDoneJSON string
 }
 
 type helperPlaceView struct {
@@ -164,7 +162,7 @@ func scoreTier(score float64) string {
 	}
 }
 
-func WriteGoogleMapsHelperHTML(w io.Writer, ds *Dataset, outputDir string) error {
+func buildHelperViewData(ds *Dataset, outputDir string) *helperViewData {
 	absOut, err := filepath.Abs(outputDir)
 	if err != nil {
 		absOut = outputDir
@@ -208,18 +206,16 @@ func WriteGoogleMapsHelperHTML(w io.Writer, ds *Dataset, outputDir string) error
 		seedRaw = []byte("[]")
 	}
 
-	data := helperViewData{
+	return &helperViewData{
 		Username:     ds.User.Username,
 		ExportedAt:   ds.ExportedAt,
 		OutputAbs:    absOut,
 		Places:       views,
 		Categories:   ds.Summary.Categories,
-		SeedDoneJSON: template.JS(seedRaw),
+		SeedDoneJSON: string(seedRaw),
 	}
-	return helperHTMLTmpl.Execute(w, data)
 }
 
-//go:embed templates/gmaps_helper.html
-var helperHTMLTemplate string
-
-var helperHTMLTmpl = template.Must(template.New("gmaps-helper").Funcs(template.FuncMap{"catLabel": categoryLabel}).Parse(helperHTMLTemplate))
+func WriteGoogleMapsHelperHTML(w io.Writer, ds *Dataset, outputDir string) error {
+	return renderHelperHTMLStatic(w, buildHelperViewData(ds, outputDir))
+}

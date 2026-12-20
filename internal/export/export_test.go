@@ -261,3 +261,26 @@ func TestProgressPersistenceAndHelperSeeding(t *testing.T) {
 		}
 	}
 }
+
+func TestAssembleSkipsDeletedPhotosWithoutCorruptingURLs(t *testing.T) {
+	user := &beli.User{ID: "u-1", Username: "tester"}
+	rankings := []beli.Ranking{
+		{ID: 1, Category: "RES", Value: 9.0, Business: beli.Business{ID: 101, Name: "Res"}},
+	}
+	photos := []beli.Photo{
+		{ID: 1, Business: 101, Order: 1, Status: "DELETED", Image: "https://x/deleted-first.jpg"},
+		{ID: 2, Business: 101, Order: 2, Status: "ACTIVE", Image: "https://x/active-a.jpg"},
+		{ID: 3, Business: 101, Order: 3, Status: "", Image: "", BBImage: "https://x/active-b.jpg"},
+	}
+	ds := Assemble(user, rankings, nil, photos, nil, nil, []string{"RES"}, &Options{StarThresholds: DefaultStarThresholds()})
+	if len(ds.Places) != 1 {
+		t.Fatalf("places: %d", len(ds.Places))
+	}
+	got := ds.Places[0].Photos
+	if len(got) != 2 {
+		t.Fatalf("expected 2 active photos, got %d: %+v", len(got), got)
+	}
+	if got[0].ImageURL != "https://x/active-a.jpg" || got[1].ImageURL != "https://x/active-b.jpg" {
+		t.Fatalf("photo URLs corrupted: %+v", got)
+	}
+}

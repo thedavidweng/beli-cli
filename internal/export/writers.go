@@ -8,12 +8,39 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 )
 
 const outputBufferSize = 64 * 1024
 
 func WriteOutputs(ds *Dataset, outputDir string) error {
-	jsonPath := filepath.Join(outputDir, "export.json")
+	// export.json is the primary output: write it first so a failure here
+	// leaves any previous export untouched, then write the derived CSV and
+	// helper page concurrently.
+	if err := writeExportJSON(filepath.Join(outputDir, "export.json"), ds); err != nil {
+		return err
+	}
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		errs[0] = writeCSV(filepath.Join(outputDir, "reviews.csv"), ds.Places)
+	}()
+	go func() {
+		defer wg.Done()
+		errs[1] = RenderHelperHTML(outputDir, ds)
+	}()
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeExportJSON(jsonPath string, ds *Dataset) error {
 	f, err := os.OpenFile(jsonPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return fmt.Errorf("open export.json: %w", err)
@@ -32,12 +59,7 @@ func WriteOutputs(ds *Dataset, outputDir string) error {
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("write export.json: %w", err)
 	}
-
-	if err := writeCSV(filepath.Join(outputDir, "reviews.csv"), ds.Places); err != nil {
-		return err
-	}
-
-	return RenderHelperHTML(outputDir, ds)
+	return nil
 }
 
 func writeCSV(filePath string, places []PlaceExport) error {

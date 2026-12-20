@@ -21,6 +21,7 @@ type Options struct {
 	Concurrency      int
 	DryRun           bool
 	StarThresholds   StarThresholds
+	DataNeed         DataNeed
 }
 
 type Summary struct {
@@ -141,12 +142,20 @@ func Run(ctx context.Context, src BeliSource, opts *Options) (*Dataset, error) {
 		}
 	}
 
+	// plan stage
 	categories := resolveCategories(cfg.Categories, catSet)
-	rankings, bookmarks, photos, notes, err := fetchExportData(ctx, src, user.ID, categories, cfg.IncludeBookmarks, cfg.Concurrency)
+	plan := buildFetchPlan(categories, cfg.DataNeed, cfg.IncludeBookmarks)
+
+	// fetch stage
+	rankings, bookmarks, photos, notes, err := fetchExportData(ctx, src, user.ID, plan, cfg.Concurrency)
 	if err != nil {
 		return nil, err
 	}
 
+	// assemble stage
+	if plan.Need&NeedLabels == 0 {
+		labelsByBiz = nil
+	}
 	ds := Assemble(user, rankings, labelsByBiz, photos, notes, bookmarks, categories, &cfg)
 
 	if cfg.DryRun {
@@ -192,18 +201,21 @@ type exportFetchResult struct {
 	err       error
 }
 
-func fetchExportData(ctx context.Context, src BeliSource, userID string, categories []string, includeBookmarks bool, concurrency int) ([]beli.Ranking, []beli.Bookmark, []beli.Photo, []beli.TextNote, error) {
+func fetchExportData(ctx context.Context, src BeliSource, userID string, plan FetchPlan, concurrency int) ([]beli.Ranking, []beli.Bookmark, []beli.Photo, []beli.TextNote, error) {
+	categories := plan.Categories
 	jobs := make([]exportFetchJob, 0, len(categories)*2+2)
 	for i, cat := range categories {
 		jobs = append(jobs, exportFetchJob{categoryIndex: i, category: cat, kind: fetchRankings})
-		if includeBookmarks {
+		if plan.wantBookmarks() {
 			jobs = append(jobs, exportFetchJob{categoryIndex: i, category: cat, kind: fetchBookmarks})
 		}
 	}
-	jobs = append(jobs,
-		exportFetchJob{kind: fetchPhotos},
-		exportFetchJob{kind: fetchNotes},
-	)
+	if plan.wantPhotos() {
+		jobs = append(jobs, exportFetchJob{kind: fetchPhotos})
+	}
+	if plan.wantNotes() {
+		jobs = append(jobs, exportFetchJob{kind: fetchNotes})
+	}
 	for i := range jobs {
 		jobs[i].index = i
 	}
