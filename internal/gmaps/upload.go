@@ -19,20 +19,9 @@ type Uploader struct {
 	Target    BrowserTarget
 	ExportDir string
 
-	exportDirOnce sync.Once
-	exportDirAbs  string
-}
-
-func poll[T any](ctx context.Context, drv Driver, attempts int, interval time.Duration, probe func() (T, bool)) (value T, ok bool, err error) {
-	for range attempts {
-		if err := drv.Sleep(ctx, interval); err != nil {
-			return value, false, err
-		}
-		if value, ok := probe(); ok {
-			return value, true, nil
-		}
-	}
-	return value, false, nil
+	exportDirOnce   sync.Once
+	exportDirAbs    string
+	straySheetsOnce sync.Once
 }
 
 func (u *Uploader) exportRoot() string {
@@ -64,18 +53,19 @@ func (u *Uploader) UploadPlace(ctx context.Context, place *export.PlaceExport) P
 		return res
 	}
 
-	photoDir := filepath.Join(u.exportRoot(), filepath.FromSlash(place.PhotoDir))
-	if st, statErr := os.Stat(photoDir); statErr != nil || !st.IsDir() {
-		return finish(StatusFailed, fmt.Sprintf("photo folder missing: %s", photoDir))
+	steps := planUploadSteps()
+	plan := planUploadPlace(u.exportRoot(), place)
+	if st, statErr := os.Stat(plan.photoDir); statErr != nil || !st.IsDir() {
+		return finish(StatusFailed, fmt.Sprintf("photo folder missing: %s", plan.photoDir))
 	}
-	folderName := filepath.Base(photoDir)
 
-	u.closeStraySheets(ctx)
+	u.closeStraySheetsOnce(ctx)
 
 	tabOpened := false
+	tabVerified := false
 	defer func() {
 		if tabOpened {
-			u.closeActiveMapsTab(ctx)
+			u.closeActiveMapsTab(ctx, tabVerified)
 		}
 	}()
 	if err := u.Driver.OpenURL(ctx, u.Target.AppName, place.GoogleMapsURL); err != nil {
@@ -83,34 +73,33 @@ func (u *Uploader) UploadPlace(ctx context.Context, place *export.PlaceExport) P
 	}
 	tabOpened = true
 
-	addBtn, overviewTok, loadedLabel, err := u.waitForAddPhotosButton(ctx)
+	addBtn, overviewTok, loadedLabel, err := u.waitForAddPhotosButton(ctx, steps.addPhotos)
 	if err != nil {
 		return finish(StatusSkipped, err.Error())
 	}
 
 	if addBtn.Frame == nil {
-		addBtn, err = u.scrollButtonIntoView(ctx, addBtn, overviewTok)
+		addBtn, err = u.scrollButtonIntoView(ctx, addBtn, overviewTok, steps.scrollButton)
 		if err != nil {
 			return finish(StatusFailed, err.Error())
 		}
 	}
 
-	beforeWins := u.listWindowIDs(ctx)
 	if err := u.clickToken(ctx, addBtn.ElementToken); err != nil {
 		return finish(StatusFailed, fmt.Sprintf("click Add photos: %v", err))
 	}
 
-	openWid := u.waitForOpenDialog(ctx, beforeWins)
-	if openWid == 0 {
-		return finish(StatusFailed, "Open file dialog did not appear")
+	dialog, err := u.openFileDialog(ctx, steps.fileDialog)
+	if err != nil {
+		return finish(StatusFailed, err.Error())
 	}
 
-	if err := u.selectFolderPhotos(ctx, openWid, photoDir, folderName, place.BusinessID); err != nil {
+	if err := u.selectFolderPhotos(ctx, dialog, &plan, steps.folderSelect); err != nil {
 		u.closeStraySheets(ctx)
 		return finish(StatusFailed, err.Error())
 	}
 
-	postTok, err := u.waitForPostReady(ctx, len(place.Photos))
+	postTok, err := u.waitForPostReady(ctx, plan.expectedPhotos, steps.postReady)
 	if err != nil {
 		return finish(StatusFailed, err.Error())
 	}
@@ -119,14 +108,10 @@ func (u *Uploader) UploadPlace(ctx context.Context, place *export.PlaceExport) P
 		return finish(StatusFailed, fmt.Sprintf("click Post: %v", err))
 	}
 
-	doneTok, err := u.waitForConfirmation(ctx)
-	if err != nil {
+	if err := u.waitForConfirmation(ctx, steps.confirmation); err != nil {
 		return finish(StatusFailed, err.Error())
 	}
-	if doneTok != "" {
-		_ = u.clickToken(ctx, doneTok)
-		_ = u.Driver.Sleep(ctx, 250*time.Millisecond)
-	}
+	tabVerified = true
 	return finish(StatusUploaded, loadedLabel)
 }
 
@@ -136,10 +121,10 @@ type addPhotosState struct {
 	label       string
 }
 
-func (u *Uploader) waitForAddPhotosButton(ctx context.Context) (addBtn *axElement, overviewTok, lastLabel string, err error) {
+func (u *Uploader) waitForAddPhotosButton(ctx context.Context, stage uploadStagePlan) (addBtn *axElement, overviewTok, lastLabel string, err error) {
 	state := addPhotosState{}
 	probe := func() (addPhotosState, bool) {
-		ws, probeErr := u.windowState(ctx, u.Target.WindowID, "Add photos & videos|Overview of|See photos")
+		ws, probeErr := u.windowState(ctx, u.Target.WindowID, stage.query)
 		if probeErr != nil {
 			return state, false
 		}
@@ -161,7 +146,7 @@ func (u *Uploader) waitForAddPhotosButton(ctx context.Context) (addBtn *axElemen
 		}
 		return state, state.button != nil && strings.HasSuffix(webLabel, "- Google Maps")
 	}
-	state, ok, err := poll(ctx, u.Driver, 18, 600*time.Millisecond, probe)
+	state, ok, err := pollAdaptive(ctx, u.Driver, pollTiming{timeout: stage.timeout, maxAttempts: stage.maxAttempts}, probe)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -176,7 +161,7 @@ type scrollState struct {
 	overviewTok string
 }
 
-func (u *Uploader) scrollButtonIntoView(ctx context.Context, addBtn *axElement, overviewTok string) (*axElement, error) {
+func (u *Uploader) scrollButtonIntoView(ctx context.Context, addBtn *axElement, overviewTok string, stage uploadStagePlan) (*axElement, error) {
 	state := scrollState{button: addBtn, overviewTok: overviewTok}
 	probe := func() (scrollState, bool) {
 		tok := state.overviewTok
@@ -190,7 +175,7 @@ func (u *Uploader) scrollButtonIntoView(ctx context.Context, addBtn *axElement, 
 			By:           "line",
 			Session:      u.Session,
 		}, nil)
-		ws, probeErr := u.windowState(ctx, u.Target.WindowID, "Add photos & videos|Overview of")
+		ws, probeErr := u.windowState(ctx, u.Target.WindowID, stage.query)
 		if probeErr != nil {
 			return state, false
 		}
@@ -205,7 +190,7 @@ func (u *Uploader) scrollButtonIntoView(ctx context.Context, addBtn *axElement, 
 		}
 		return state, state.button != nil && state.button.Frame != nil
 	}
-	state, _, err := poll(ctx, u.Driver, 5, 300*time.Millisecond, probe)
+	state, _, err := pollAdaptive(ctx, u.Driver, pollTiming{timeout: stage.timeout, maxAttempts: stage.maxAttempts}, probe)
 	if err != nil {
 		return nil, err
 	}
@@ -215,111 +200,110 @@ func (u *Uploader) scrollButtonIntoView(ctx context.Context, addBtn *axElement, 
 	return state.button, nil
 }
 
-func (u *Uploader) waitForOpenDialog(ctx context.Context, before map[int]bool) int {
-	probe := func() (int, bool) {
-		wins := u.listAppWindows(ctx)
-		for _, w := range wins {
-			if w.IsOnScreen && w.Title == "Open" && !before[w.WindowID] {
-				return w.WindowID, true
-			}
-		}
-		for _, w := range wins {
-			if w.IsOnScreen && w.Title == "Open" {
-				return w.WindowID, true
-			}
-		}
-		return 0, false
-	}
-	wid, ok, err := poll(ctx, u.Driver, 12, 350*time.Millisecond, probe)
-	if err != nil || !ok {
-		return 0
-	}
-	return wid
+type fileDialogState struct {
+	openWid int
+	goToWid int
 }
 
-func (u *Uploader) selectFolderPhotos(ctx context.Context, openWid int, photoDir, folderName string, businessID int) error {
-	beforeGo := u.listWindowIDs(ctx)
-	if err := u.hotkey(ctx, openWid, []string{"cmd", "shift", "g"}); err != nil {
-		return fmt.Errorf("open Go-to-Folder sheet: %w", err)
+func scanFileDialogWindows(wins []BrowserWindow) fileDialogState {
+	state := fileDialogState{}
+	for _, w := range wins {
+		if !w.IsOnScreen {
+			continue
+		}
+		if w.Title == "Open" && state.openWid == 0 {
+			state.openWid = w.WindowID
+		}
+		if w.Title == "" && state.goToWid == 0 {
+			state.goToWid = w.WindowID
+		}
+	}
+	return state
+}
+
+func (u *Uploader) openFileDialog(ctx context.Context, stage uploadStagePlan) (fileDialogState, error) {
+	state := fileDialogState{}
+	probe := func() (fileDialogState, bool) {
+		state = scanFileDialogWindows(u.listAppWindows(ctx))
+		return state, state.openWid != 0
+	}
+	state, ok, err := pollAdaptive(ctx, u.Driver, pollTiming{timeout: stage.timeout, maxAttempts: stage.maxAttempts}, probe)
+	if err != nil {
+		return state, err
+	}
+	if !ok {
+		return state, errors.New("open file dialog did not appear")
+	}
+	if err := u.hotkey(ctx, state.openWid, []string{"cmd", "shift", "g"}); err != nil {
+		return state, fmt.Errorf("open Go-to-Folder sheet: %w", err)
+	}
+	state.goToWid = state.openWid
+	return state, nil
+}
+
+type folderSelectState struct {
+	whereVal string
+	openTok  string
+}
+
+func (u *Uploader) selectFolderPhotos(ctx context.Context, dialog fileDialogState, plan *uploadPlacePlan, stage uploadStagePlan) error {
+	if err := u.Driver.CopyClipboard(ctx, plan.photoDir); err != nil {
+		return fmt.Errorf("copy folder path: %w", err)
+	}
+	if err := u.hotkey(ctx, dialog.goToWid, []string{"cmd", "v"}); err != nil {
+		return err
+	}
+	if err := u.pressKey(ctx, dialog.goToWid, "Return"); err != nil {
+		return err
+	}
+	if err := u.hotkey(ctx, dialog.openWid, []string{"cmd", "a"}); err != nil {
+		return err
 	}
 
-	goToWid, ok, err := poll(ctx, u.Driver, 10, 250*time.Millisecond, func() (int, bool) {
-		for _, w := range u.listAppWindows(ctx) {
-			if w.IsOnScreen && !beforeGo[w.WindowID] {
-				return w.WindowID, true
+	state := folderSelectState{}
+	probe := func() (folderSelectState, bool) {
+		ws, probeErr := u.windowState(ctx, dialog.openWid, stage.query)
+		if probeErr != nil {
+			return state, false
+		}
+		state.openTok = ""
+		for i := range ws.Elements {
+			e := &ws.Elements[i]
+			if e.Role == "AXPopUpButton" && e.Label == "Where:" {
+				state.whereVal = e.Value
+			}
+			if e.Role == "AXButton" && e.Label == "Open" && e.Enabled != nil && *e.Enabled {
+				state.openTok = e.ElementToken
 			}
 		}
-		return 0, false
-	})
+		if folderMatches(state.whereVal, plan.folderName, plan.businessID) && state.openTok == "" {
+			_ = u.hotkey(ctx, dialog.openWid, []string{"cmd", "a"})
+		}
+		return state, folderMatches(state.whereVal, plan.folderName, plan.businessID) && state.openTok != ""
+	}
+	state, ok, err := pollAdaptive(ctx, u.Driver, pollTiming{timeout: stage.timeout, maxAttempts: stage.maxAttempts}, probe)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return errors.New("go-to-folder sheet did not appear")
-	}
-
-	if err := u.Driver.CopyClipboard(ctx, photoDir); err != nil {
-		return fmt.Errorf("copy folder path: %w", err)
-	}
-	if err := u.hotkey(ctx, goToWid, []string{"cmd", "a"}); err != nil {
-		return err
-	}
-	if err := u.hotkey(ctx, goToWid, []string{"cmd", "v"}); err != nil {
-		return err
-	}
-	if err := u.Driver.Sleep(ctx, 350*time.Millisecond); err != nil {
-		return err
-	}
-	if err := u.pressKey(ctx, goToWid, "Return"); err != nil {
-		return err
-	}
-	if err := u.Driver.Sleep(ctx, 600*time.Millisecond); err != nil {
-		return err
-	}
-
-	wsOpen, err := u.windowState(ctx, openWid, "Where:|OKButton|jpg")
-	if err != nil {
-		return fmt.Errorf("read Open dialog: %w", err)
-	}
-	var whereVal string
-	for _, e := range wsOpen.Elements {
-		if e.Role == "AXPopUpButton" && e.Label == "Where:" {
-			whereVal = e.Value
-			break
+		if state.whereVal != "" && !folderMatches(state.whereVal, plan.folderName, plan.businessID) {
+			return fmt.Errorf("folder mismatch: expected %q, got %q", plan.folderName, state.whereVal)
 		}
+		return errors.New("open button stayed disabled after selecting all files")
 	}
-	if !folderMatches(whereVal, folderName, businessID) {
-		return fmt.Errorf("folder mismatch: expected %q, got %q", folderName, whereVal)
-	}
-
-	if err := u.hotkey(ctx, openWid, []string{"cmd", "a"}); err != nil {
-		return err
-	}
-	if err := u.Driver.Sleep(ctx, 250*time.Millisecond); err != nil {
-		return err
-	}
-
-	wsSel, err := u.windowState(ctx, openWid, "OKButton")
-	if err != nil {
-		return fmt.Errorf("read Open button: %w", err)
-	}
-	for _, e := range wsSel.Elements {
-		if e.Role == "AXButton" && e.Label == "Open" && e.Enabled != nil && *e.Enabled {
-			return u.clickToken(ctx, e.ElementToken)
-		}
-	}
-	return errors.New("open button stayed disabled after selecting all files")
+	return u.clickToken(ctx, state.openTok)
 }
 
-func (u *Uploader) waitForPostReady(ctx context.Context, expectedPhotos int) (string, error) {
+func (u *Uploader) waitForPostReady(ctx context.Context, expectedPhotos int, stage uploadStagePlan) (string, error) {
 	probe := func() (string, bool) {
-		ws, probeErr := u.windowState(ctx, u.Target.WindowID, "Post Editor dialog|Post|Remove media")
+		ws, probeErr := u.windowState(ctx, u.Target.WindowID, stage.query)
 		if probeErr != nil {
 			return "", false
 		}
 		var postTok string
 		rmCount := 0
-		for _, e := range ws.Elements {
+		for i := range ws.Elements {
+			e := &ws.Elements[i]
 			if e.Role == "AXButton" && e.Label == "Remove media" {
 				rmCount++
 			}
@@ -329,7 +313,7 @@ func (u *Uploader) waitForPostReady(ctx context.Context, expectedPhotos int) (st
 		}
 		return postTok, postTok != "" && rmCount >= expectedPhotos
 	}
-	postTok, ok, err := poll(ctx, u.Driver, 35, 600*time.Millisecond, probe)
+	postTok, ok, err := pollAdaptive(ctx, u.Driver, pollTiming{timeout: stage.timeout, maxAttempts: stage.maxAttempts}, probe)
 	if err != nil {
 		return "", err
 	}
@@ -339,85 +323,98 @@ func (u *Uploader) waitForPostReady(ctx context.Context, expectedPhotos int) (st
 	return postTok, nil
 }
 
-func (u *Uploader) waitForConfirmation(ctx context.Context) (string, error) {
-	probe := func() (string, bool) {
-		ws, probeErr := u.windowState(ctx, u.Target.WindowID, "earned points|See your posts|Done|Thank")
+func (u *Uploader) waitForConfirmation(ctx context.Context, stage uploadStagePlan) error {
+	probe := func() (bool, bool) {
+		ws, probeErr := u.windowState(ctx, u.Target.WindowID, stage.query)
 		if probeErr != nil {
-			return "", false
+			return false, false
 		}
-		var confirmed bool
-		var doneTok string
-		for _, e := range ws.Elements {
-			if strings.Contains(e.Label, "See your posts") || strings.Contains(e.Value, "earned points") {
-				confirmed = true
-			}
-			if e.Role == "AXButton" && e.Label == "Done" {
-				confirmed = true
-				doneTok = e.ElementToken
+		for i := range ws.Elements {
+			e := &ws.Elements[i]
+			if strings.Contains(e.Label, "See your posts") || strings.Contains(e.Value, "earned points") || e.Label == "Done" {
+				return true, true
 			}
 		}
-		return doneTok, confirmed
+		return false, false
 	}
-	doneTok, ok, err := poll(ctx, u.Driver, 35, 600*time.Millisecond, probe)
+	_, ok, err := pollAdaptive(ctx, u.Driver, pollTiming{timeout: stage.timeout, maxAttempts: stage.maxAttempts}, probe)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if !ok {
-		return "", errors.New("upload confirmation dialog did not appear")
+		return errors.New("upload confirmation dialog did not appear")
 	}
-	return doneTok, nil
+	return nil
+}
+
+func (u *Uploader) closeStraySheetsOnce(ctx context.Context) {
+	u.straySheetsOnce.Do(func() {
+		u.closeStraySheets(ctx)
+	})
 }
 
 func (u *Uploader) closeStraySheets(ctx context.Context) {
+	stage := planUploadSteps().windowClose
 	for range 4 {
 		wins := u.listAppWindows(ctx)
-		dismissed := false
+		targetWid := 0
+		query := ""
 		for _, w := range wins {
 			if !w.IsOnScreen {
 				continue
 			}
 			if w.Title == "" {
-				if ws, err := u.windowState(ctx, w.WindowID, "CloseButton|Cancel"); err == nil {
-					for _, e := range ws.Elements {
-						if e.Role == "AXButton" {
-							_ = u.clickToken(ctx, e.ElementToken)
-							dismissed = true
-							break
-						}
-					}
-				}
+				targetWid = w.WindowID
+				query = "CloseButton|Cancel"
 				break
 			}
 			if w.Title == "Open" {
-				if ws, err := u.windowState(ctx, w.WindowID, "CancelButton"); err == nil {
-					for _, e := range ws.Elements {
-						if e.Role == "AXButton" && e.Label == "Cancel" {
-							_ = u.clickToken(ctx, e.ElementToken)
-							dismissed = true
-							break
-						}
-					}
-				}
+				targetWid = w.WindowID
+				query = "CancelButton"
 				break
 			}
 		}
-		if !dismissed {
+		if targetWid == 0 {
 			return
 		}
-		_ = u.Driver.Sleep(ctx, 400*time.Millisecond)
+		if ws, err := u.windowState(ctx, targetWid, query); err == nil {
+			for i := range ws.Elements {
+				e := &ws.Elements[i]
+				if e.Role == "AXButton" {
+					_ = u.clickToken(ctx, e.ElementToken)
+					break
+				}
+			}
+		}
+		probe := func() (bool, bool) {
+			for _, w := range u.listAppWindows(ctx) {
+				if w.WindowID == targetWid && w.IsOnScreen {
+					return false, false
+				}
+			}
+			return true, true
+		}
+		_, _, _ = pollAdaptive(ctx, u.Driver, pollTiming{timeout: stage.timeout, maxAttempts: stage.maxAttempts}, probe)
 	}
 }
 
-func (u *Uploader) closeActiveMapsTab(ctx context.Context) {
-	ws, err := u.windowState(ctx, u.Target.WindowID, "Google Maps")
-	if err != nil {
-		return
-	}
-	for _, e := range ws.Elements {
-		if e.Role == "AXWebArea" && (e.Label == "Google Maps" || strings.HasSuffix(e.Label, "- Google Maps")) {
-			_ = u.hotkey(ctx, u.Target.WindowID, []string{"cmd", "w"})
-			_ = u.Driver.Sleep(ctx, 300*time.Millisecond)
+func (u *Uploader) closeActiveMapsTab(ctx context.Context, verified bool) {
+	if !verified {
+		ws, err := u.windowState(ctx, u.Target.WindowID, "Google Maps")
+		if err != nil {
+			return
+		}
+		found := false
+		for i := range ws.Elements {
+			e := &ws.Elements[i]
+			if e.Role == "AXWebArea" && (e.Label == "Google Maps" || strings.HasSuffix(e.Label, "- Google Maps")) {
+				found = true
+				break
+			}
+		}
+		if !found {
 			return
 		}
 	}
+	_ = u.hotkey(ctx, u.Target.WindowID, []string{"cmd", "w"})
 }

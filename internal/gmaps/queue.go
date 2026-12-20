@@ -41,23 +41,23 @@ type UploadSummary struct {
 	Results  []PlaceResult `json:"results"`
 }
 
-func FilterQueue(ds *export.Dataset, done map[int]bool, opts QueueOptions) []export.PlaceExport {
-	queue := make([]export.PlaceExport, 0, len(ds.Places))
+func FilterQueue(ds *export.Dataset, done map[int]bool, opts QueueOptions) []*export.PlaceExport {
+	queue := make([]*export.PlaceExport, 0, len(ds.Places))
 	for i := range ds.Places {
-		p := ds.Places[i]
+		p := &ds.Places[i]
 		if opts.BusinessID > 0 && p.BusinessID != opts.BusinessID {
 			continue
 		}
+		if len(p.Photos) == 0 || blankString(p.PhotoDir) {
+			continue
+		}
+		if opts.PhotosOnly && !blankString(p.Notes) {
+			continue
+		}
+		if opts.Category != "" && !equalFold(p.Category, opts.Category) {
+			continue
+		}
 		if opts.BusinessID == 0 && done[p.BusinessID] {
-			continue
-		}
-		if len(p.Photos) == 0 || strings.TrimSpace(p.PhotoDir) == "" {
-			continue
-		}
-		if opts.PhotosOnly && strings.TrimSpace(p.Notes) != "" {
-			continue
-		}
-		if opts.Category != "" && !strings.EqualFold(p.Category, opts.Category) {
 			continue
 		}
 		queue = append(queue, p)
@@ -74,4 +74,46 @@ func folderMatches(got, want string, businessID int) bool {
 	}
 	suffix := "-" + strconv.Itoa(businessID)
 	return businessID > 0 && strings.HasSuffix(got, suffix) && strings.HasSuffix(want, suffix)
+}
+
+func blankString(s string) bool {
+	if s == "" {
+		return true
+	}
+	if s[0]-33 < 95 && s[len(s)-1]-33 < 95 {
+		return false
+	}
+	return blankStringSlow(s)
+}
+
+//go:noinline
+func blankStringSlow(s string) bool {
+	return strings.TrimSpace(s) == ""
+}
+
+//go:noinline
+func equalFoldSlow(a, b string) bool {
+	return strings.EqualFold(a, b)
+}
+
+func equalFold(a, b string) bool {
+	if len(a) != len(b) {
+		return equalFoldSlow(a, b)
+	}
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 0x80 || cb >= 0x80 {
+			return equalFoldSlow(a, b)
+		}
+		if 'A' <= ca && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if 'A' <= cb && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
 }

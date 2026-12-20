@@ -176,15 +176,6 @@ func (u *Uploader) listAppWindows(ctx context.Context) []BrowserWindow {
 	return resp.Windows
 }
 
-func (u *Uploader) listWindowIDs(ctx context.Context) map[int]bool {
-	wins := u.listAppWindows(ctx)
-	ids := make(map[int]bool, len(wins))
-	for _, w := range wins {
-		ids[w.WindowID] = true
-	}
-	return ids
-}
-
 func (u *Uploader) windowState(ctx context.Context, wid int, query string) (*windowStateResp, error) {
 	var resp windowStateResp
 	args := windowStateArgs{
