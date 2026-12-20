@@ -66,13 +66,3 @@ func (c *Client) doAny(ctx context.Context, method, u string, body any) (any, er
 	err := c.doJSON(ctx, method, u, body, true, &out)
 	return out, err
 }
-
-type resultsEnvelope[T any] struct {
-	Results []T `json:"results"`
-}
-
-func getResults[T any](ctx context.Context, c *Client, u string) ([]T, error) {
-	var env resultsEnvelope[T]
-	err := c.doJSON(ctx, http.MethodGet, u, nil, true, &env)
-	return env.Results, err
-}
