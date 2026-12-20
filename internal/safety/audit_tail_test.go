@@ -154,6 +154,45 @@ func TestReadAuditTailEmptyAndMissing(t *testing.T) {
 	}
 }
 
+func TestReadAuditTailEmptyFileMatchesForwardScanTypes(t *testing.T) {
+	path := writeLines(t, nil)
+	got, err := ReadAudit(path, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != nil {
+		t.Fatalf("expected nil slice for empty existing file (JSON null), got %#v", got)
+	}
+	// malformed-only file is also empty of valid entries
+	path = writeLines(t, []string{"garbage\n", "{broken\n"})
+	got, err = ReadAudit(path, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != nil {
+		t.Fatalf("expected nil slice for malformed-only file, got %#v", got)
+	}
+	// missing file keeps the pre-existing non-nil empty slice behavior
+	missing, err := ReadAudit(filepath.Join(t.TempDir(), "nope.jsonl"), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing == nil {
+		t.Fatal("expected non-nil empty slice for missing file")
+	}
+}
+
+func TestReadAuditTailHugeLimitSmallFile(t *testing.T) {
+	path := writeLines(t, []string{validLine(0)})
+	got, err := ReadAudit(path, 1<<40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("expected 1 entry, got %d", len(got))
+	}
+}
+
 func TestReadAuditTailOldestToNewestOrder(t *testing.T) {
 	lines := make([]string, 0, 100)
 	for i := 0; i < 100; i++ {

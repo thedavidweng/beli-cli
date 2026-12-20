@@ -20,7 +20,11 @@ func readAuditTail(f *os.File, limit int) ([]AuditEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	entries := make([]AuditEntry, 0, limit)
+	capHint := limit
+	if capHint > 1024 {
+		capHint = 1024
+	}
+	entries := make([]AuditEntry, 0, capHint)
 	var pending []byte // tail fragment of a line whose start lies in an older chunk
 	pos := size
 	for pos > 0 && len(entries) < limit {
@@ -61,6 +65,9 @@ func readAuditTail(f *os.File, limit int) ([]AuditEntry, error) {
 	if len(entries) < limit && len(pending) > 0 {
 		// First line of the file has no preceding newline.
 		entries = appendAuditLine(entries, pending[:len(pending):len(pending)], nil)
+	}
+	if len(entries) == 0 {
+		return nil, nil
 	}
 	for i, j := 0, len(entries)-1; i < j; i, j = i+1, j-1 {
 		entries[i], entries[j] = entries[j], entries[i]
