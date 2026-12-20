@@ -52,8 +52,9 @@ func TestStaticHelperMatchesTemplate(t *testing.T) {
 	if err := renderHelperHTMLStatic(&got, data); err != nil {
 		t.Fatal(err)
 	}
-	if want.String() != got.String() {
-		a, b := want.String(), got.String()
+	normalized := strings.ReplaceAll(want.String(), "\r\n", "\n")
+	if normalized != got.String() {
+		a, b := normalized, got.String()
 		n := min(len(a), len(b))
 		i := 0
 		for i < n && a[i] == b[i] {

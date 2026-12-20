@@ -188,7 +188,7 @@ func newRankingsCmd(g *GlobalOptions) *cobra.Command {
 // displays: notes and photos endpoints are hit only when the corresponding
 // --has-notes / --has-photos filters are requested.
 func collectRankingsDataset(ctx context.Context, src export.BeliSource, categories []string, wantNotes, wantPhotos bool) (*export.Dataset, error) {
-	need := export.NeedRankings
+	need := export.NeedRankings | export.NeedLabels
 	if wantNotes {
 		need |= export.NeedNotes
 	}

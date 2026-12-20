@@ -14,20 +14,22 @@ import (
 const outputBufferSize = 64 * 1024
 
 func WriteOutputs(ds *Dataset, outputDir string) error {
-	errs := make([]error, 3)
+	// export.json is the primary output: write it first so a failure here
+	// leaves any previous export untouched, then write the derived CSV and
+	// helper page concurrently.
+	if err := writeExportJSON(filepath.Join(outputDir, "export.json"), ds); err != nil {
+		return err
+	}
+	errs := make([]error, 2)
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		errs[0] = writeExportJSON(filepath.Join(outputDir, "export.json"), ds)
+		errs[0] = writeCSV(filepath.Join(outputDir, "reviews.csv"), ds.Places)
 	}()
 	go func() {
 		defer wg.Done()
-		errs[1] = writeCSV(filepath.Join(outputDir, "reviews.csv"), ds.Places)
-	}()
-	go func() {
-		defer wg.Done()
-		errs[2] = RenderHelperHTML(outputDir, ds)
+		errs[1] = RenderHelperHTML(outputDir, ds)
 	}()
 	wg.Wait()
 	for _, err := range errs {
