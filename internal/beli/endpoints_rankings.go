@@ -1,7 +1,6 @@
 package beli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 )
 
 func (c *Client) GetBookmarkStatus(ctx context.Context, userID string, businessID int) (any, error) {
@@ -83,34 +81,6 @@ func (c *Client) UnlikePhoto(ctx context.Context, userID string, photoID int) er
 }
 
 func (c *Client) UploadPhoto(ctx context.Context, userID string, businessID int, filePath, description string, favoriteDish bool) (any, error) {
-	f, err := os.Open(filePath)
-	if err != nil {
-		return nil, fmt.Errorf("open photo: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-
-	var buf bytes.Buffer
-	writer := multipart.NewWriter(&buf)
-	part, err := writer.CreateFormFile("image", filepath.Base(filePath))
-	if err != nil {
-		return nil, err
-	}
-	if _, err := io.Copy(part, f); err != nil {
-		return nil, err
-	}
-	_ = writer.WriteField("user", userID)
-	_ = writer.WriteField("business", strconv.Itoa(businessID))
-	if description != "" {
-		_ = writer.WriteField("description", description)
-	}
-	if favoriteDish {
-		_ = writer.WriteField("favorite_dish", "true")
-	}
-	if err := writer.Close(); err != nil {
-		return nil, err
-	}
-
-	payload := buf.Bytes()
 	const maxAttempts = 4
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if err := c.pace(ctx); err != nil {
@@ -120,38 +90,99 @@ func (c *Client) UploadPhoto(ctx context.Context, userID string, businessID int,
 		if err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.apiBase+"/api/user-business-photo/", bytes.NewReader(payload))
+		req, err := newStreamingPhotoUploadRequest(ctx, c.apiBase+"/api/user-business-photo/", userID, businessID, filePath, description, favoriteDish)
 		if err != nil {
 			return nil, err
 		}
 		c.applyDefaultHeaders(req, token)
-		req.Header.Set("Content-Type", writer.FormDataContentType())
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
 			return nil, err
 		}
-		raw, readErr := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if readErr != nil {
-			return nil, readErr
-		}
-		if resp.StatusCode == http.StatusTooManyRequests && attempt < maxAttempts {
-			if err := waitForRetry(ctx, resp.Header.Get("Retry-After"), attempt); err != nil {
-				return nil, err
+		if resp.StatusCode == http.StatusTooManyRequests {
+			snippet := readResponseSnippet(resp.Body)
+			_ = resp.Body.Close()
+			if attempt < maxAttempts {
+				if err := waitForRetry(ctx, resp.Header.Get("Retry-After"), attempt); err != nil {
+					return nil, err
+				}
+				continue
 			}
-			continue
+			return nil, &APIError{StatusCode: resp.StatusCode, Body: snippet}
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, &APIError{StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(raw))}
+			snippet := readResponseSnippet(resp.Body)
+			_ = resp.Body.Close()
+			return nil, &APIError{StatusCode: resp.StatusCode, Body: snippet}
 		}
+
 		var out any
-		if len(bytes.TrimSpace(raw)) > 0 {
-			_ = json.Unmarshal(raw, &out)
+		decodeErr := json.NewDecoder(resp.Body).Decode(&out)
+		_ = resp.Body.Close()
+		if decodeErr != nil && !errors.Is(decodeErr, io.EOF) {
+			return nil, fmt.Errorf("decode upload response: %w", decodeErr)
 		}
 		return out, nil
 	}
 	return nil, errors.New("upload exceeded retry limit")
+}
+
+func newStreamingPhotoUploadRequest(ctx context.Context, endpoint, userID string, businessID int, filePath, description string, favoriteDish bool) (*http.Request, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("open photo: %w", err)
+	}
+
+	pipeReader, pipeWriter := io.Pipe()
+	writer := multipart.NewWriter(pipeWriter)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, pipeReader)
+	if err != nil {
+		_ = pipeReader.Close()
+		_ = pipeWriter.Close()
+		_ = file.Close()
+		return nil, err
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+
+	go func() {
+		writeErr := writePhotoMultipart(writer, file, filepath.Base(filePath), userID, businessID, description, favoriteDish)
+		if writeErr == nil {
+			writeErr = writer.Close()
+		}
+		if closeErr := file.Close(); writeErr == nil {
+			writeErr = closeErr
+		}
+		_ = pipeWriter.CloseWithError(writeErr)
+	}()
+	return req, nil
+}
+
+func writePhotoMultipart(writer *multipart.Writer, file io.Reader, filename, userID string, businessID int, description string, favoriteDish bool) error {
+	part, err := writer.CreateFormFile("image", filename)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(part, file); err != nil {
+		return err
+	}
+	if err := writer.WriteField("user", userID); err != nil {
+		return err
+	}
+	if err := writer.WriteField("business", strconv.Itoa(businessID)); err != nil {
+		return err
+	}
+	if description != "" {
+		if err := writer.WriteField("description", description); err != nil {
+			return err
+		}
+	}
+	if favoriteDish {
+		if err := writer.WriteField("favorite_dish", "true"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *Client) GetUserGuides(ctx context.Context, userID string) (any, error) {

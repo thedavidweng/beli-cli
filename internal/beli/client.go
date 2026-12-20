@@ -1,7 +1,6 @@
 package beli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -60,23 +58,14 @@ type Client struct {
 	httpClient    *http.Client
 	onTokenUpdate func(access, refresh string)
 
-	mu           sync.Mutex
-	accessToken  string
-	accessExpiry time.Time
-	refreshToken string
-	lastRequest  time.Time
-	refreshMu    sync.Mutex
+	mu            sync.Mutex
+	accessToken   string
+	accessExpiry  time.Time
+	refreshToken  string
+	lastRequest   time.Time
+	refreshMu     sync.Mutex
+	readAdmission *adaptiveAdmission
 }
-
-var (
-	downloadBufferPool = sync.Pool{New: func() any {
-		buf := make([]byte, 32*1024)
-		return &buf
-	}}
-	jsonResponseBufferPool = sync.Pool{New: func() any {
-		return new(bytes.Buffer)
-	}}
-)
 
 func NewClient(opts *ClientOptions) *Client {
 	var cfg ClientOptions
@@ -116,6 +105,7 @@ func NewClient(opts *ClientOptions) *Client {
 		accessToken:   cfg.AccessToken,
 		accessExpiry:  tokenExpiry(cfg.AccessToken),
 		refreshToken:  cfg.RefreshToken,
+		readAdmission: newAdaptiveAdmission(),
 	}
 }
 
@@ -258,138 +248,6 @@ func (c *Client) pace(ctx context.Context) error {
 	}
 }
 
-func (c *Client) doJSON(ctx context.Context, method, fullURL string, reqBody any, withAuth bool, dst any) error {
-	var rawReq []byte
-	if reqBody != nil {
-		var err error
-		rawReq, err = json.Marshal(reqBody)
-		if err != nil {
-			return fmt.Errorf("marshal request: %w", err)
-		}
-	}
-
-	const maxAttempts = 4
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		if err := c.pace(ctx); err != nil {
-			return err
-		}
-
-		var token string
-		if withAuth {
-			var err error
-			token, err = c.ensureAccessToken(ctx)
-			if err != nil {
-				return err
-			}
-		}
-
-		var reader io.Reader
-		if rawReq != nil {
-			reader = bytes.NewReader(rawReq)
-		}
-		req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
-		if err != nil {
-			return fmt.Errorf("build request: %w", err)
-		}
-		// Beli rejects requests without a browser-like User-Agent and Origin header with HTTP 403.
-		c.applyDefaultHeaders(req, token)
-		if rawReq != nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			return err
-		}
-		respBuf := acquireJSONResponseBuffer()
-		respBuf.Reset()
-		_, readErr := respBuf.ReadFrom(resp.Body)
-		_ = resp.Body.Close()
-		if readErr != nil {
-			releaseJSONResponseBuffer(respBuf)
-			return fmt.Errorf("read response: %w", readErr)
-		}
-		rawResp := respBuf.Bytes()
-
-		if resp.StatusCode == http.StatusTooManyRequests && attempt < maxAttempts {
-			releaseJSONResponseBuffer(respBuf)
-			if err := waitForRetry(ctx, resp.Header.Get("Retry-After"), attempt); err != nil {
-				return err
-			}
-			continue
-		}
-
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			snippet := strings.TrimSpace(string(rawResp))
-			if len(snippet) > 300 {
-				snippet = snippet[:300]
-			}
-			releaseJSONResponseBuffer(respBuf)
-			return &APIError{StatusCode: resp.StatusCode, Body: snippet}
-		}
-
-		if dst != nil && len(bytes.TrimSpace(rawResp)) > 0 {
-			err := json.Unmarshal(rawResp, dst)
-			releaseJSONResponseBuffer(respBuf)
-			if err != nil {
-				return fmt.Errorf("decode response from %s: %w", fullURL, err)
-			}
-		} else {
-			releaseJSONResponseBuffer(respBuf)
-		}
-		return nil
-	}
-	return errors.New("request exceeded retry limit")
-}
-
-func (c *Client) applyDefaultHeaders(req *http.Request, token string) {
-	req.Header.Set("Origin", c.origin)
-	req.Header.Set("User-Agent", c.userAgent)
-	req.Header.Set("Accept", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-}
-
-func acquireJSONResponseBuffer() *bytes.Buffer {
-	if buf, ok := jsonResponseBufferPool.Get().(*bytes.Buffer); ok {
-		return buf
-	}
-	return new(bytes.Buffer)
-}
-
-func acquireDownloadBuffer() *[]byte {
-	if buf, ok := downloadBufferPool.Get().(*[]byte); ok {
-		return buf
-	}
-	buf := make([]byte, 32*1024)
-	return &buf
-}
-
-func releaseJSONResponseBuffer(buf *bytes.Buffer) {
-	buf.Reset()
-	jsonResponseBufferPool.Put(buf)
-}
-
-func waitForRetry(ctx context.Context, retryAfter string, attempt int) error {
-	delay := retryDelay(retryAfter, attempt)
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
-func retryDelay(retryAfter string, attempt int) time.Duration {
-	if secs, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && secs > 0 {
-		return time.Duration(secs) * time.Second
-	}
-	return time.Duration(attempt*2) * time.Second
-}
-
 func (c *Client) GetLoggedIn(ctx context.Context) (*User, error) {
 	var raw json.RawMessage
 	if err := c.doJSON(ctx, http.MethodGet, c.onboardBase+"/api/user/logged-in/", nil, true, &raw); err != nil {
@@ -450,26 +308,8 @@ func (c *Client) GetUserNotes(ctx context.Context, userID, fieldName string) ([]
 	q := url.Values{}
 	q.Set("field__name", fieldName)
 	q.Set("user", userID)
-	nextURL := fmt.Sprintf("%s/api/datauserbusinesstext-sparse/?%s", c.apiBase, q.Encode())
-
-	var all []TextNote
-	for nextURL != "" {
-		var page struct {
-			Count   int        `json:"count"`
-			Next    *string    `json:"next"`
-			Results []TextNote `json:"results"`
-		}
-		if err := c.doJSON(ctx, http.MethodGet, nextURL, nil, true, &page); err != nil {
-			return nil, err
-		}
-		all = append(all, page.Results...)
-		if page.Next != nil && strings.TrimSpace(*page.Next) != "" {
-			nextURL = strings.TrimSpace(*page.Next)
-		} else {
-			nextURL = ""
-		}
-	}
-	return all, nil
+	firstURL := fmt.Sprintf("%s/api/datauserbusinesstext-sparse/?%s", c.apiBase, q.Encode())
+	return getPaginatedResults[TextNote](ctx, c, firstURL)
 }
 
 func (c *Client) DownloadFile(ctx context.Context, rawURL, dstPath string) (bool, error) {
