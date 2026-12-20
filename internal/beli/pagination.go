@@ -72,9 +72,26 @@ func numberedPageTemplate(rawURL string, page int) (template string, current int
 	if page == 0 {
 		return rawURL, current, true
 	}
-	q.Set("page", strconv.Itoa(page))
-	u.RawQuery = q.Encode()
+	rawQuery, replaced := replaceRawQueryPage(u.RawQuery, page)
+	if !replaced {
+		return "", 0, false
+	}
+	u.RawQuery = rawQuery
 	return u.String(), current, true
+}
+
+func replaceRawQueryPage(rawQuery string, page int) (string, bool) {
+	parts := strings.Split(rawQuery, "&")
+	replaced := false
+	for i, part := range parts {
+		key, _, _ := strings.Cut(part, "=")
+		if key != "page" {
+			continue
+		}
+		parts[i] = key + "=" + strconv.Itoa(page)
+		replaced = true
+	}
+	return strings.Join(parts, "&"), replaced
 }
 
 type numberedPageResult[T any] struct {
