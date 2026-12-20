@@ -22,6 +22,9 @@ func pollAdaptive[T any](ctx context.Context, drv Driver, timing pollTiming, pro
 		if err := ctx.Err(); err != nil {
 			return value, false, err
 		}
+		if time.Since(started) >= timing.timeout {
+			break
+		}
 		if value, ok = probe(); ok {
 			return value, true, nil
 		}
