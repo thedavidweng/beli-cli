@@ -3,11 +3,13 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
+	"github.com/thedavidweng/beli-cli/internal/app"
 	"github.com/thedavidweng/beli-cli/internal/beli"
 )
 
@@ -80,12 +82,12 @@ func newDiscoverCmd(g *GlobalOptions) *cobra.Command {
 				items = items[:trendLimit]
 			}
 			return g.emit("discover.trending", items, func() error {
-				return printTable(g.Out, "ID\tNAME\tCITY\tCUISINES\tPLACE_ID", func(tw *tabwriter.Writer) {
-					for i := range items {
-						b := &items[i]
-						_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\n", b.ID, b.Name, b.City, strings.Join(b.Cuisines, ","), b.PlaceID)
-					}
-				})
+				view := newTableView("ID\tNAME\tCITY\tCUISINES\tPLACE_ID", len(items))
+				for i := range items {
+					b := &items[i]
+					view.addRow(strconv.Itoa(b.ID), b.Name, b.City, strings.Join(b.Cuisines, ","), b.PlaceID)
+				}
+				return view.writeTo(g.Out)
 			})
 		},
 	}
@@ -143,10 +145,10 @@ func newDiscoverCmd(g *GlobalOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if q := strings.ToLower(strings.TrimSpace(cityQuery)); q != "" {
+			if q := newLowerNeedle(cityQuery); q.active() {
 				filtered := make([]string, 0)
 				for _, c := range cities {
-					if strings.Contains(strings.ToLower(c), q) {
+					if q.matches(c) {
 						filtered = append(filtered, c)
 					}
 				}
@@ -205,46 +207,11 @@ func newDiscoverCmd(g *GlobalOptions) *cobra.Command {
 }
 
 func fetchPlaceInfo(ctx context.Context, client *beli.Client, uid string, bizID int, category string) map[string]any {
-	var countRated int
-	var recScore, friendNotes, friendsBmk, dishes, bmkStatus, tagged any
-	var visits []string
-	runFanout(
-		func() { countRated, _ = client.GetBusinessCountRated(ctx, bizID) },
-		func() { recScore, _ = client.GetRecScore(ctx, uid, bizID, category) },
-		func() { friendNotes, _ = client.GetBusinessFriendText(ctx, uid, bizID) },
-		func() { friendsBmk, _ = client.GetFriendsBookmarked(ctx, uid, bizID) },
-		func() { dishes, _ = client.GetBusinessDishes(ctx, bizID) },
-		func() { bmkStatus, _ = client.GetBookmarkStatus(ctx, uid, bizID) },
-		func() { visits, _ = client.GetVisitDates(ctx, uid, bizID) },
-		func() { tagged, _ = client.GetTaggedUsers(ctx, uid, bizID) },
-	)
-	return map[string]any{
-		"business_id":        bizID,
-		"count_rated":        countRated,
-		"rec_score":          recScore,
-		"bookmark_status":    bmkStatus,
-		"visit_dates":        visits,
-		"tagged_users":       tagged,
-		"friend_notes":       friendNotes,
-		"friends_bookmarked": friendsBmk,
-		"recommended_dishes": dishes,
-	}
+	return app.FetchPlaceInfo(ctx, client, uid, bizID, category)
 }
 
 func fetchPlaceScores(ctx context.Context, client *beli.Client, uid string, bizID int) map[string]any {
-	var cnt int
-	var hist, rec any
-	runFanout(
-		func() { cnt, _ = client.GetBusinessCountRated(ctx, bizID) },
-		func() { hist, _ = client.GetBusinessHistogram(ctx, bizID) },
-		func() { rec, _ = client.GetRecScore(ctx, uid, bizID, "RES") },
-	)
-	return map[string]any{
-		"business_id": bizID,
-		"count_rated": cnt,
-		"histogram":   hist,
-		"rec_score":   rec,
-	}
+	return app.FetchPlaceScores(ctx, client, uid, bizID)
 }
 
 func newPlaceCmd(g *GlobalOptions) *cobra.Command {

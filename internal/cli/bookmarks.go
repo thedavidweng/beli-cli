@@ -5,41 +5,16 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
+	"github.com/thedavidweng/beli-cli/internal/app"
 	"github.com/thedavidweng/beli-cli/internal/beli"
 	"github.com/thedavidweng/beli-cli/internal/safety"
 )
 
 func fetchBookmarksByCategories(ctx context.Context, client *beli.Client, uid string, cats []string) ([]beli.Bookmark, error) {
-	perCat := make([][]beli.Bookmark, len(cats))
-	errs := make([]error, len(cats))
-	var wg sync.WaitGroup
-	wg.Add(len(cats))
-	for i, cat := range cats {
-		go func() {
-			defer wg.Done()
-			perCat[i], errs[i] = client.GetBookmarks(ctx, uid, cat)
-		}()
-	}
-	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			return nil, err
-		}
-	}
-	total := 0
-	for _, items := range perCat {
-		total += len(items)
-	}
-	all := make([]beli.Bookmark, 0, total)
-	for _, items := range perCat {
-		all = append(all, items...)
-	}
-	return all, nil
+	return app.FetchBookmarksByCategories(ctx, client, uid, cats)
 }
 
 func newBookmarksCmd(g *GlobalOptions) *cobra.Command {
@@ -71,12 +46,12 @@ func newBookmarksCmd(g *GlobalOptions) *cobra.Command {
 					_, _ = fmt.Fprintln(g.Out, "No bookmarks found.")
 					return nil
 				}
-				return printTable(g.Out, "BIZ_ID\tCAT\tNAME\tCITY\tPLACE_ID", func(tw *tabwriter.Writer) {
-					for i := range all {
-						b := &all[i]
-						_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\n", b.Business.ID, b.Category, b.Business.Name, b.Business.City, b.Business.PlaceID)
-					}
-				})
+				view := newTableView("BIZ_ID\tCAT\tNAME\tCITY\tPLACE_ID", len(all))
+				for i := range all {
+					b := &all[i]
+					view.addRow(strconv.Itoa(b.Business.ID), b.Category, b.Business.Name, b.Business.City, b.Business.PlaceID)
+				}
+				return view.writeTo(g.Out)
 			})
 		},
 	}

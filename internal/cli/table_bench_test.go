@@ -1,0 +1,116 @@
+package cli
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"math/rand"
+	"strings"
+	"testing"
+	"text/tabwriter"
+)
+
+func BenchmarkPrintTable10K(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		view := newTableView("BIZ_ID\tCAT\tNAME\tCITY\tPLACE_ID", 10000)
+		for j := 0; j < 10000; j++ {
+			view.cellInt(j)
+			view.cell("RES")
+			view.cell("Some Restaurant Name")
+			view.cell("Vancouver, BC")
+			view.cell("ChIJplaceid0000000000")
+			view.endRow()
+		}
+		if err := view.writeTo(io.Discard); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// printTableReference renders rows through the original closure-style
+// printTable + text/tabwriter path, as the byte-identity oracle.
+func printTableReference(header string, rows [][]string) string {
+	var out bytes.Buffer
+	err := printTable(&out, header, func(tw *tabwriter.Writer) {
+		for _, row := range rows {
+			_, _ = fmt.Fprintf(tw, "%s\n", strings.Join(row, "\t"))
+		}
+	})
+	if err != nil {
+		panic(err)
+	}
+	return out.String()
+}
+
+func TestTableViewMatchesPrintTable(t *testing.T) {
+	rng := rand.New(rand.NewSource(7))
+	alphabet := []rune("abcXYZ 0192-éü漢字")
+	randCell := func() string {
+		n := rng.Intn(12)
+		var sb strings.Builder
+		for i := 0; i < n; i++ {
+			sb.WriteRune(alphabet[rng.Intn(len(alphabet))])
+		}
+		return sb.String()
+	}
+	for trial := 0; trial < 200; trial++ {
+		cols := 1 + rng.Intn(5)
+		nRows := rng.Intn(30)
+		headerCells := make([]string, cols)
+		for c := range headerCells {
+			headerCells[c] = randCell()
+		}
+		header := strings.Join(headerCells, "\t")
+		rows := make([][]string, nRows)
+		for r := range rows {
+			row := make([]string, cols)
+			for c := range row {
+				row[c] = randCell()
+			}
+			rows[r] = row
+		}
+		view := newTableView(header, nRows)
+		for _, row := range rows {
+			view.addRow(row...)
+		}
+		var got bytes.Buffer
+		if err := view.writeTo(&got); err != nil {
+			t.Fatal(err)
+		}
+		want := printTableReference(header, rows)
+		if got.String() != want {
+			t.Fatalf("trial %d: mismatch\ngot:\n%q\nwant:\n%q", trial, got.String(), want)
+		}
+	}
+}
+
+func TestTableViewEmptyAndNoHeader(t *testing.T) {
+	view := newTableView("", 0)
+	var out bytes.Buffer
+	if err := view.writeTo(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "" {
+		t.Fatalf("expected empty output, got %q", out.String())
+	}
+	// compare empty-row case against printTable oracle
+	view = newTableView("A\tB", 0)
+	out.Reset()
+	if err := view.writeTo(&out); err != nil {
+		t.Fatal(err)
+	}
+	if want := printTableReference("A\tB", nil); out.String() != want {
+		t.Fatalf("header-only mismatch: got %q want %q", out.String(), want)
+	}
+}
+
+func TestLowerNeedle(t *testing.T) {
+	if newLowerNeedle("  ").active() {
+		t.Fatal("blank needle should be inactive")
+	}
+	n := newLowerNeedle(" Van ")
+	if !n.active() || !n.matches("East Vancouver") || n.matches("toronto") {
+		t.Fatal("needle matching incorrect")
+	}
+}
