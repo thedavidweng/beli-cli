@@ -251,7 +251,7 @@ func newGMapsUploadPhotosCmd(g *GlobalOptions) *cobra.Command {
 			if g.DryRun {
 				mutations := make([]safety.PlannedMutation, 0, len(queue))
 				for i := range queue {
-					p := &queue[i]
+					p := queue[i]
 					mutations = append(mutations, safety.PlannedMutation{
 						Action: "gmaps_upload_photos",
 						Target: fmt.Sprintf("%d:%s", p.BusinessID, p.Name),
@@ -277,7 +277,7 @@ func newGMapsUploadPhotosCmd(g *GlobalOptions) *cobra.Command {
 					_, _ = fmt.Fprintf(g.Out, "[experimental][dry-run] %d place(s), %d photo(s) queued (photos-only=%v)\n",
 						len(queue), totalPhotos, photosOnly)
 					for i := range queue {
-						p := &queue[i]
+						p := queue[i]
 						_, _ = fmt.Fprintf(g.Out, "  %2d. %-40s (%d photo(s))  id=%d\n", i+1, p.Name, len(p.Photos), p.BusinessID)
 					}
 					return nil
@@ -320,7 +320,7 @@ func newGMapsUploadPhotosCmd(g *GlobalOptions) *cobra.Command {
 				Results: make([]gmaps.PlaceResult, 0, len(queue)),
 			}
 			for i := range queue {
-				p := &queue[i]
+				p := queue[i]
 				res := uploader.UploadPlace(cmd.Context(), p)
 				summary.Results = append(summary.Results, res)
 				switch res.Status {

@@ -51,9 +51,11 @@ func (f *fakeDriver) Call(_ context.Context, tool string, args, out any) error {
 		enabled := true
 		switch {
 		case wid == 200 && strings.Contains(q, "Where:"):
-			resp = windowStateResp{Elements: []axElement{
-				{Role: "AXPopUpButton", Label: "Where:", Value: f.whereVal},
-			}}
+			els := []axElement{{Role: "AXPopUpButton", Label: "Where:", Value: f.whereVal}}
+			if strings.Contains(q, "OKButton") {
+				els = append(els, axElement{Role: "AXButton", Label: "Open", Enabled: &enabled, ElementToken: "s:ok"})
+			}
+			resp = windowStateResp{Elements: els}
 		case wid == 200 && strings.Contains(q, "OKButton"):
 			resp = windowStateResp{Elements: []axElement{
 				{Role: "AXButton", Label: "Open", Enabled: &enabled, ElementToken: "s:ok"},
@@ -250,7 +252,7 @@ func TestScrollButtonIntoView(t *testing.T) {
 	}
 	initial := &axElement{Role: "AXButton", Label: "Add photos & videos", ElementToken: "s:add"}
 
-	got, err := u.scrollButtonIntoView(context.Background(), initial, "")
+	got, err := u.scrollButtonIntoView(context.Background(), initial, "", planUploadSteps().scrollButton)
 	if err != nil {
 		t.Fatalf("scrollButtonIntoView: %v", err)
 	}
@@ -318,8 +320,27 @@ func TestPollingExitsOnCanceledContext(t *testing.T) {
 		Target:  BrowserTarget{AppName: "Dia", PID: 100, WindowID: 10},
 	}
 
-	_, err := u.waitForPostReady(ctx, 1)
+	_, err := u.waitForPostReady(ctx, 1, planUploadSteps().postReady)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestQueueStringHelpersPreserveUnicodeSemantics(t *testing.T) {
+	values := []string{"", " ", "\t\n", " x ", "x", "café", "\u00a0", "\u2003x\u2003", "\x00", "é "}
+	for _, value := range values {
+		if got, want := blankString(value), strings.TrimSpace(value) == ""; got != want {
+			t.Errorf("blankString(%q)=%v, want %v", value, got, want)
+		}
+	}
+	for _, a := range values {
+		for _, b := range values {
+			if got, want := equalFold(a, b), strings.EqualFold(a, b); got != want {
+				t.Errorf("equalFold(%q, %q)=%v, want %v", a, b, got, want)
+			}
+		}
+	}
+	if !equalFold("ſ", "s") || !equalFold("res", "RES") {
+		t.Error("equalFold must preserve Unicode and ASCII case folding")
 	}
 }
