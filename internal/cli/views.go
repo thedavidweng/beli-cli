@@ -12,9 +12,13 @@ import (
 // tableView stores rows as TSV while tracking tabwriter-compatible column
 // widths as cells are appended. Rendering then needs only one output pass.
 type tableView struct {
-	tsv    bytes.Buffer
-	widths []int
-	col    int
+	tsv              bytes.Buffer
+	widths           []int
+	col              int
+	rowCells         int
+	expectedRowCells int
+	hasRowShape      bool
+	needsElastic     bool
 }
 
 func newTableView(header string, capacityHint int) *tableView {
@@ -42,19 +46,11 @@ func (v *tableView) cell(s string) {
 		v.tsv.WriteByte('\t')
 	}
 	v.tsv.WriteString(s)
-	if strings.IndexByte(s, '\t') < 0 {
-		v.finishCell(cellWidth(s))
-		return
+	width, hasControl := scanCell(s)
+	if hasControl {
+		v.needsElastic = true
 	}
-	for {
-		end := strings.IndexByte(s, '\t')
-		if end < 0 {
-			v.finishCell(cellWidth(s))
-			return
-		}
-		v.finishCell(cellWidth(s[:end]))
-		s = s[end+1:]
-	}
+	v.finishCell(width)
 }
 
 func (v *tableView) finishCell(width int) {
@@ -64,6 +60,7 @@ func (v *tableView) finishCell(width int) {
 		v.widths[v.col] = width
 	}
 	v.col++
+	v.rowCells++
 }
 
 func (v *tableView) cellInt(n int) {
@@ -96,6 +93,13 @@ func (v *tableView) cellBool(b bool) {
 
 func (v *tableView) endRow() {
 	v.tsv.WriteByte('\n')
+	if !v.hasRowShape {
+		v.expectedRowCells = v.rowCells
+		v.hasRowShape = true
+	} else if v.rowCells != v.expectedRowCells {
+		v.needsElastic = true
+	}
+	v.rowCells = 0
 	v.col = 0
 }
 
@@ -108,13 +112,24 @@ func (v *tableView) addRow(cells ...string) {
 	v.endRow()
 }
 
-func cellWidth(s string) int {
+func scanCell(s string) (width int, hasControl bool) {
 	for i := 0; i < len(s); i++ {
-		if s[i] >= utf8.RuneSelf {
-			return i + utf8.RuneCountInString(s[i:])
+		c := s[i]
+		// Byte wraparound makes this one comparison for printable ASCII.
+		if c-' ' < 96 {
+			continue
+		}
+		if c >= utf8.RuneSelf {
+			if strings.ContainsAny(s[i:], "\t\v\n\f") {
+				hasControl = true
+			}
+			return i + utf8.RuneCountInString(s[i:]), hasControl
+		}
+		if c == '\t' || c == '\v' || c == '\n' || c == '\f' {
+			hasControl = true
 		}
 	}
-	return len(s)
+	return len(s), hasControl
 }
 
 func cellBytesWidth(b []byte) int {
@@ -135,6 +150,105 @@ func writePadding(out *bufio.Writer, n int) {
 	}
 	if n > 0 {
 		_, _ = out.WriteString(paddingSpaces[:n])
+	}
+}
+
+type elasticCell struct {
+	text  []byte
+	width int
+}
+
+func parseElasticLines(raw []byte) [][]elasticCell {
+	lines := [][]elasticCell{{}}
+	start := 0
+	for i, c := range raw {
+		if c != '\t' && c != '\v' && c != '\n' && c != '\f' {
+			continue
+		}
+		text := raw[start:i]
+		last := len(lines) - 1
+		lines[last] = append(lines[last], elasticCell{text: text, width: utf8.RuneCount(text)})
+		if c == '\n' || c == '\f' {
+			lines = append(lines, nil)
+		}
+		start = i + 1
+	}
+	if start < len(raw) {
+		text := raw[start:]
+		last := len(lines) - 1
+		lines[last] = append(lines[last], elasticCell{text: text, width: utf8.RuneCount(text)})
+	}
+	return lines
+}
+
+func writeElasticSection(out *bufio.Writer, raw []byte) {
+	lines := parseElasticLines(raw)
+	widths := make([]int, 0, 8)
+	var writeLines func(line0, line1 int)
+	var format func(line0, line1 int)
+	writeLines = func(line0, line1 int) {
+		for i := line0; i < line1; i++ {
+			for j, c := range lines[i] {
+				_, _ = out.Write(c.text)
+				if j < len(widths) {
+					writePadding(out, widths[j]-c.width)
+				}
+			}
+			if i+1 != len(lines) {
+				_ = out.WriteByte('\n')
+			}
+		}
+	}
+	format = func(line0, line1 int) {
+		column := len(widths)
+		for this := line0; this < line1; this++ {
+			line := lines[this]
+			if column >= len(line)-1 {
+				continue
+			}
+			writeLines(line0, this)
+			line0 = this
+			width := 0
+			for ; this < line1; this++ {
+				line = lines[this]
+				if column >= len(line)-1 {
+					break
+				}
+				if w := line[column].width + 2; w > width {
+					width = w
+				}
+			}
+			widths = append(widths, width)
+			format(line0, this)
+			widths = widths[:len(widths)-1]
+			line0 = this
+		}
+		writeLines(line0, line1)
+	}
+	format(0, len(lines))
+}
+
+func writeElasticTabbed(out *bufio.Writer, raw []byte) {
+	start := 0
+	lineHasTab := false
+	for i, c := range raw {
+		switch c {
+		case '\t', '\v':
+			lineHasTab = true
+		case '\n':
+			if !lineHasTab {
+				writeElasticSection(out, raw[start:i+1])
+				start = i + 1
+			}
+			lineHasTab = false
+		case '\f':
+			writeElasticSection(out, raw[start:i+1])
+			start = i + 1
+			lineHasTab = false
+		}
+	}
+	if start < len(raw) {
+		writeElasticSection(out, raw[start:])
 	}
 }
 
@@ -183,7 +297,11 @@ func (v *tableView) writeTo(w io.Writer) error {
 		return nil
 	}
 	out := bufio.NewWriterSize(w, 32*1024)
-	writeAlignedRows(out, raw, v.widths)
+	if v.needsElastic {
+		writeElasticTabbed(out, raw)
+	} else {
+		writeAlignedRows(out, raw, v.widths)
+	}
 	return out.Flush()
 }
 

@@ -102,6 +102,54 @@ func TestTableViewTypedCellsMatchPrintTable(t *testing.T) {
 	}
 }
 
+func TestTableViewEmbeddedNewlineMatchesPrintTable(t *testing.T) {
+	header := "PHOTO_ID\tBIZ_ID\tFAV\tDESCRIPTION\tURL"
+	rows := [][]string{{"1", "2", "false", "first\nsecond-long-description", "https://img"}}
+	view := newTableView(header, len(rows))
+	view.cellInt(1)
+	view.cellInt(2)
+	view.cellBool(false)
+	view.cell(rows[0][3])
+	view.cell(rows[0][4])
+	view.endRow()
+	var got bytes.Buffer
+	if err := view.writeTo(&got); err != nil {
+		t.Fatal(err)
+	}
+	if want := printTableReference(header, rows); got.String() != want {
+		t.Fatalf("embedded-newline mismatch: got %q want %q", got.String(), want)
+	}
+}
+
+func TestTableViewControlCellsMatchPrintTable(t *testing.T) {
+	tests := []struct {
+		name   string
+		header string
+		rows   [][]string
+	}{
+		{"unicode vertical tab", "H1\tH2", [][]string{{"ééé\v", "z"}, {"a", "b"}}},
+		{"formfeed section", "H1\tH2", [][]string{{"éba\faaé", "z"}, {"a", "b"}}},
+		{"single-cell flush", "H1\tH2", [][]string{{"aaaa", "b"}, {"x\ny", "z"}, {"c", "d"}}},
+		{"embedded hard tab", "H1\tH2", [][]string{{"éé\twide", "z"}, {"a", "b"}}},
+		{"irregular rows", "H1\tH2", [][]string{{"aaaa", "b"}, {"c"}, {"dd", "e"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			view := newTableView(tt.header, len(tt.rows))
+			for _, row := range tt.rows {
+				view.addRow(row...)
+			}
+			var got bytes.Buffer
+			if err := view.writeTo(&got); err != nil {
+				t.Fatal(err)
+			}
+			if want := printTableReference(tt.header, tt.rows); got.String() != want {
+				t.Fatalf("control-cell mismatch: got %q want %q", got.String(), want)
+			}
+		})
+	}
+}
+
 func TestTableViewEmptyAndNoHeader(t *testing.T) {
 	view := newTableView("", 0)
 	var out bytes.Buffer
