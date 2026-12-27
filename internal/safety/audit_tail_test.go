@@ -210,3 +210,37 @@ func TestReadAuditTailOldestToNewestOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestReadAuditTailLineLargerThanChunk(t *testing.T) {
+	pad := strings.Repeat("x", 70*1024)
+	lines := []string{
+		validLine(0),
+		fmt.Sprintf(`{"timestamp":"2026-01-01T00:00:00Z","command":"long","action":"a","target":%q,"status":"ok"}`, pad) + "\n",
+		validLine(2),
+	}
+	path := writeLines(t, lines)
+	checkTailMatchesReference(t, path, 2)
+	checkTailMatchesReference(t, path, 50)
+}
+
+func TestInitialAuditTailChunk(t *testing.T) {
+	for limit := 1; limit <= 50; limit++ {
+		if got := initialAuditTailChunk(limit); got != tailInitialChunkSize {
+			t.Fatalf("limit %d: got initial chunk %d, want %d", limit, got, tailInitialChunkSize)
+		}
+	}
+	prev := initialAuditTailChunk(51)
+	if prev <= tailInitialChunkSize {
+		t.Fatalf("limit 51: got initial chunk %d, want growth beyond %d", prev, tailInitialChunkSize)
+	}
+	for limit := 52; limit < 10000; limit++ {
+		got := initialAuditTailChunk(limit)
+		if got < prev {
+			t.Fatalf("limit %d: chunk size regressed from %d to %d", limit, prev, got)
+		}
+		if got > tailChunkSize {
+			t.Fatalf("limit %d: chunk size %d exceeds max %d", limit, got, tailChunkSize)
+		}
+		prev = got
+	}
+}

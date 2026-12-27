@@ -16,6 +16,13 @@ var DefaultBrowsers = []string{
 	"Safari",
 }
 
+var (
+	keysGoToFolder = []string{"cmd", "shift", "g"}
+	keysPaste      = []string{"cmd", "v"}
+	keysSelectAll  = []string{"cmd", "a"}
+	keysCloseTab   = []string{"cmd", "w"}
+)
+
 type BrowserWindow struct {
 	PID        int    `json:"pid"`
 	WindowID   int    `json:"window_id"`
@@ -176,7 +183,7 @@ func (u *Uploader) listAppWindows(ctx context.Context) []BrowserWindow {
 	return resp.Windows
 }
 
-func (u *Uploader) windowState(ctx context.Context, wid int, query string) (*windowStateResp, error) {
+func (u *Uploader) windowState(ctx context.Context, wid int, query string) (windowStateResp, error) {
 	var resp windowStateResp
 	args := windowStateArgs{
 		PID:               u.Target.PID,
@@ -187,7 +194,7 @@ func (u *Uploader) windowState(ctx context.Context, wid int, query string) (*win
 		IncludeScreenshot: false,
 	}
 	err := u.Driver.Call(ctx, "get_window_state", args, &resp)
-	return &resp, err
+	return resp, err
 }
 
 func (u *Uploader) clickToken(ctx context.Context, token string) error {

@@ -5,16 +5,40 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"sync"
 )
 
-// tailChunkSize is the block size used when scanning an audit log backwards.
-const tailChunkSize = 1 << 16
+const (
+	tailChunkSize        = 1 << 16
+	tailInitialChunkSize = 1 << 13
+)
+
+var auditTailBufPool = sync.Pool{
+	New: func() any {
+		return new([tailChunkSize]byte)
+	},
+}
+
+func pooledAuditTailBuffer() *[tailChunkSize]byte {
+	if buf, ok := auditTailBufPool.Get().(*[tailChunkSize]byte); ok {
+		return buf
+	}
+	return new([tailChunkSize]byte)
+}
+
+func initialAuditTailChunk(limit int) int {
+	size := tailInitialChunkSize
+	for capacity := 50; size < tailChunkSize && limit > capacity; capacity <<= 1 {
+		size <<= 1
+	}
+	return size
+}
 
 // readAuditTail reads the last `limit` valid (parseable) audit entries from
-// an already-open file by scanning backwards in fixed-size chunks, so the
-// cost is proportional to the tail of the file rather than its full size.
-// Malformed lines are skipped. Entries are returned oldest-to-newest,
-// matching the exact ordering and content of a full forward scan.
+// an already-open file by scanning backwards in chunks, so the cost is
+// proportional to the tail of the file rather than its full size. Malformed
+// lines are skipped. Entries are returned oldest-to-newest, matching the exact
+// ordering and content of a full forward scan.
 func readAuditTail(f *os.File, limit int) ([]AuditEntry, error) {
 	size, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
@@ -25,29 +49,31 @@ func readAuditTail(f *os.File, limit int) ([]AuditEntry, error) {
 		capHint = 1024
 	}
 	entries := make([]AuditEntry, 0, capHint)
-	var pending []byte // tail fragment of a line whose start lies in an older chunk
+	buf := pooledAuditTailBuffer()
+	defer auditTailBufPool.Put(buf)
+	var pending []byte
 	pos := size
+	chunkSize := initialAuditTailChunk(limit)
 	for pos > 0 && len(entries) < limit {
-		n := int64(tailChunkSize)
+		n := int64(chunkSize)
 		if pos < n {
 			n = pos
 		}
 		pos -= n
-		buf := make([]byte, n)
-		if _, err := f.ReadAt(buf, pos); err != nil {
+		chunk := (*buf)[:int(n)]
+		if _, err := f.ReadAt(chunk, pos); err != nil {
 			return nil, err
 		}
-		end := len(buf)
+		end := len(chunk)
 		for end > 0 && len(entries) < limit {
-			nl := bytes.LastIndexByte(buf[:end], '\n')
+			nl := bytes.LastIndexByte(chunk[:end], '\n')
 			var segment []byte
 			if nl < 0 {
-				segment = buf[:end]
+				segment = chunk[:end]
 			} else {
-				segment = buf[nl+1 : end]
+				segment = chunk[nl+1 : end]
 			}
 			if nl < 0 {
-				// Line start predates this chunk; stash and scan further back.
 				combined := make([]byte, 0, len(segment)+len(pending))
 				combined = append(combined, segment...)
 				combined = append(combined, pending...)
@@ -58,12 +84,11 @@ func readAuditTail(f *os.File, limit int) ([]AuditEntry, error) {
 			pending = nil
 			end = nl
 		}
-		if len(entries) >= limit {
-			break
+		if chunkSize < tailChunkSize {
+			chunkSize <<= 1
 		}
 	}
 	if len(entries) < limit && len(pending) > 0 {
-		// First line of the file has no preceding newline.
 		entries = appendAuditLine(entries, pending[:len(pending):len(pending)], nil)
 	}
 	if len(entries) == 0 {

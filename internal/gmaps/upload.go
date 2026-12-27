@@ -53,7 +53,7 @@ func (u *Uploader) UploadPlace(ctx context.Context, place *export.PlaceExport) P
 		return res
 	}
 
-	steps := planUploadSteps()
+	steps := defaultUploadSteps
 	plan := planUploadPlace(u.exportRoot(), place)
 	if st, statErr := os.Stat(plan.photoDir); statErr != nil || !st.IsDir() {
 		return finish(StatusFailed, fmt.Sprintf("photo folder missing: %s", plan.photoDir))
@@ -226,7 +226,7 @@ func scanFileDialogWindows(wins []BrowserWindow) fileDialogState {
 
 func (u *Uploader) openFileDialog(ctx context.Context, stage uploadStagePlan) (fileDialogState, error) {
 	state := fileDialogState{}
-	keys := []string{"cmd", "shift", "g"}
+	keys := keysGoToFolder
 	sentHotkey := false
 	probe := func(ctx context.Context) (fileDialogState, bool) {
 		state = scanFileDialogWindows(u.listAppWindows(ctx))
@@ -263,13 +263,13 @@ func (u *Uploader) selectFolderPhotos(ctx context.Context, dialog fileDialogStat
 	if err := u.Driver.CopyClipboard(ctx, plan.photoDir); err != nil {
 		return fmt.Errorf("copy folder path: %w", err)
 	}
-	if err := u.hotkey(ctx, dialog.goToWid, []string{"cmd", "v"}); err != nil {
+	if err := u.hotkey(ctx, dialog.goToWid, keysPaste); err != nil {
 		return err
 	}
 	if err := u.pressKey(ctx, dialog.goToWid, "Return"); err != nil {
 		return err
 	}
-	if err := u.hotkey(ctx, dialog.openWid, []string{"cmd", "a"}); err != nil {
+	if err := u.hotkey(ctx, dialog.openWid, keysSelectAll); err != nil {
 		return err
 	}
 
@@ -289,17 +289,17 @@ func (u *Uploader) selectFolderPhotos(ctx context.Context, dialog fileDialogStat
 				state.openTok = e.ElementToken
 			}
 		}
-		if folderMatches(state.whereVal, plan.folderName, plan.businessID) && state.openTok == "" {
-			_ = u.hotkey(ctx, dialog.openWid, []string{"cmd", "a"})
+		if folderMatchesCached(state.whereVal, plan.folderName, plan.idSuffix, plan.businessID) && state.openTok == "" {
+			_ = u.hotkey(ctx, dialog.openWid, keysSelectAll)
 		}
-		return state, folderMatches(state.whereVal, plan.folderName, plan.businessID) && state.openTok != ""
+		return state, folderMatchesCached(state.whereVal, plan.folderName, plan.idSuffix, plan.businessID) && state.openTok != ""
 	}
 	state, ok, err := pollAdaptive(ctx, u.Driver, pollTiming{timeout: stage.timeout, maxAttempts: stage.maxAttempts}, probe)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		if state.whereVal != "" && !folderMatches(state.whereVal, plan.folderName, plan.businessID) {
+		if state.whereVal != "" && !folderMatchesCached(state.whereVal, plan.folderName, plan.idSuffix, plan.businessID) {
 			return fmt.Errorf("folder mismatch: expected %q, got %q", plan.folderName, state.whereVal)
 		}
 		return errors.New("open button stayed disabled after selecting all files")
@@ -367,7 +367,7 @@ func (u *Uploader) closeStraySheetsOnce(ctx context.Context) {
 }
 
 func (u *Uploader) closeStraySheets(ctx context.Context) {
-	stage := planUploadSteps().windowClose
+	stage := defaultUploadSteps.windowClose
 	for range 4 {
 		wins := u.listAppWindows(ctx)
 		targetWid := 0
@@ -429,5 +429,5 @@ func (u *Uploader) closeActiveMapsTab(ctx context.Context, verified bool) {
 			return
 		}
 	}
-	_ = u.hotkey(ctx, u.Target.WindowID, []string{"cmd", "w"})
+	_ = u.hotkey(ctx, u.Target.WindowID, keysCloseTab)
 }

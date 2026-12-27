@@ -7,16 +7,17 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
 
-func makeTestJWT(t *testing.T, userID string, exp time.Time) string {
-	t.Helper()
+func makeTestJWT(tb testing.TB, userID string, exp time.Time) string {
+	tb.Helper()
 	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
 	body, err := json.Marshal(map[string]any{"user_id": userID, "exp": exp.Unix()})
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	return hdr + "." + base64.RawURLEncoding.EncodeToString(body) + ".sig"
 }
@@ -79,6 +80,80 @@ func TestJWTClaimsAndExpiry(t *testing.T) {
 	}
 }
 
+func referenceParseJWTClaims(token string) (jwtClaims, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return jwtClaims{}, os.ErrInvalid
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return jwtClaims{}, err
+	}
+	var claims jwtClaims
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return jwtClaims{}, err
+	}
+	return claims, nil
+}
+
+func TestParseJWTClaimsMatchesEncodingJSON(t *testing.T) {
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	payloads := []string{
+		`{}`,
+		` { "exp" : 123, "user_id" : "uid-123" } `,
+		`{"exp":123,"user_id":"uid-123","unknown":[true,false,null,{"nested":"value"}]}`,
+		`{"exp":1,"exp":2,"user_id":"first","user_id":"second"}`,
+		`{"exp":5,"exp":null,"user_id":"keep","user_id":null}`,
+		`{"exp":0,"user_id":""}`,
+		`{"exp":-0}`,
+		`{"exp":9223372036854775807}`,
+		`{"exp":-9223372036854775808}`,
+		`{"exp":1e3}`,
+		`{"exp":1.0}`,
+		`{"exp":9223372036854775808}`,
+		`{"exp":-9223372036854775809}`,
+		`{"exp":01}`,
+		`{"exp":"123"}`,
+		`{"user_id":123}`,
+		`{"Exp":5}`,
+		`{"USER_ID":"upper"}`,
+		`{"\u0065xp":7}`,
+		`{"user_id":"caf\u00e9"}`,
+		`{"user_id":"emoji\ud83d\ude00"}`,
+		`{"user_id":"lone\ud800"}`,
+		`{"user_id":"slash\/ok"}`,
+		`{"unknown":{"deep":[{"escaped":"\u0041"},"\n",1.25e2]}}`,
+		`{"exp":1,"unknown":"` + strings.Repeat("x", 600) + `"}`,
+		`{"exp":1,}`,
+		`{"exp":1`,
+		`{"unknown":[1,]}`,
+		`{"unknown":"bad\q"}`,
+		`{"unknown":"bad\ud800x"}`,
+		`{"exp":1} trailing`,
+		`null`,
+		`[]`,
+		`"str"`,
+		`{"user_id":"` + string([]byte{0xff}) + `"}`,
+	}
+	for _, payload := range payloads {
+		token := header + "." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".sig"
+		got, gotErr := parseJWTClaims(token)
+		want, wantErr := referenceParseJWTClaims(token)
+		if (gotErr != nil) != (wantErr != nil) {
+			t.Errorf("%s: error mismatch got %v want %v", payload, gotErr, wantErr)
+			continue
+		}
+		if gotErr == nil && got != want {
+			t.Errorf("%s: claims mismatch got %+v want %+v", payload, got, want)
+		}
+	}
+	for _, token := range []string{"", "a", "a.b", "a.b.c.d", header + "..sig"} {
+		if _, err := parseJWTClaims(token); err == nil {
+			t.Errorf("expected %q to be rejected", token)
+		}
+	}
+}
+
 func TestLoadFromBitwarden(t *testing.T) {
 	orig := runBWCommand
 	t.Cleanup(func() { runBWCommand = orig })
@@ -98,5 +173,20 @@ func TestLoadFromBitwarden(t *testing.T) {
 	}
 	if creds.Username != "user@example.com" || creds.Password != "secret" {
 		t.Fatalf("unexpected creds: %+v", creds)
+	}
+}
+
+var jwtExpiryBenchmarkSink time.Time
+
+func BenchmarkJWTExpiry(b *testing.B) {
+	token := makeTestJWT(b, "uid-123", time.Now().Add(10*time.Minute))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		exp, err := JWTExpiry(token)
+		if err != nil {
+			b.Fatal(err)
+		}
+		jwtExpiryBenchmarkSink = exp
 	}
 }

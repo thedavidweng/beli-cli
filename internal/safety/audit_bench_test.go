@@ -24,17 +24,33 @@ func writeAuditBenchFile(tb testing.TB, entries int) string {
 	return path
 }
 
-func BenchmarkReadAuditTail100K(b *testing.B) {
-	path := writeAuditBenchFile(b, 100000)
+func benchmarkReadAudit(b *testing.B, entries, limit int) {
+	path := writeAuditBenchFile(b, entries)
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		entries, err := ReadAudit(path, 50)
+	for b.Loop() {
+		got, err := ReadAudit(path, limit)
 		if err != nil {
 			b.Fatal(err)
 		}
-		if len(entries) != 50 {
-			b.Fatalf("expected 50 entries, got %d", len(entries))
+		want := limit
+		if want == 0 || want > entries {
+			want = entries
+		}
+		if len(got) != want {
+			b.Fatalf("expected %d entries, got %d", want, len(got))
 		}
 	}
+}
+
+func BenchmarkReadAuditTail100K(b *testing.B) {
+	benchmarkReadAudit(b, 100000, 50)
+}
+
+func BenchmarkReadAuditTail50(b *testing.B) {
+	benchmarkReadAudit(b, 100000, 50)
+}
+
+func BenchmarkReadAuditFull(b *testing.B) {
+	benchmarkReadAudit(b, 100000, 0)
 }

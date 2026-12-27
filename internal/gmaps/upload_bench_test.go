@@ -10,7 +10,7 @@ import (
 	"github.com/thedavidweng/beli-cli/internal/export"
 )
 
-func BenchmarkFilterQueue(b *testing.B) {
+func benchmarkFilterQueue(b *testing.B, opts QueueOptions) {
 	places := make([]export.PlaceExport, 1000)
 	for i := range places {
 		places[i] = export.PlaceExport{
@@ -26,12 +26,19 @@ func BenchmarkFilterQueue(b *testing.B) {
 	}
 	ds := &export.Dataset{Places: places}
 	done := map[int]bool{2: true, 10: true, 100: true}
-	opts := QueueOptions{PhotosOnly: true, Category: "res"}
 
 	b.ReportAllocs()
 	for b.Loop() {
 		_ = FilterQueue(ds, done, opts)
 	}
+}
+
+func BenchmarkFilterQueue(b *testing.B) {
+	benchmarkFilterQueue(b, QueueOptions{PhotosOnly: true, Category: "res"})
+}
+
+func BenchmarkFilterQueueLimited(b *testing.B) {
+	benchmarkFilterQueue(b, QueueOptions{PhotosOnly: true, Category: "res", Limit: 100})
 }
 
 func BenchmarkUploadPlace(b *testing.B) {
