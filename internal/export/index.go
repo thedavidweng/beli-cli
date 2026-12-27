@@ -11,17 +11,21 @@ import (
 // contentIndex groups notes and photos by business with a single global sort
 // each, so assembly never re-sorts per place or copies beli.Photo structs.
 type contentIndex struct {
-	notes      []beli.TextNote
+	noteIdx    []int
 	noteSpans  map[int][2]int
-	photoIdx   []int
-	photoURLs  []string
+	photoRefs  []photoRef
 	photoSpans map[int][2]int
+}
+
+type photoRef struct {
+	idx int
+	url string
 }
 
 func buildContentIndex(photos []beli.Photo, notes []beli.TextNote) *contentIndex {
 	idx := &contentIndex{}
 
-	active := make([]beli.TextNote, 0, len(notes))
+	active := make([]int, 0, len(notes))
 	for i := range notes {
 		n := &notes[i]
 		if n.EndDT != nil && strings.TrimSpace(*n.EndDT) != "" {
@@ -30,30 +34,28 @@ func buildContentIndex(photos []beli.Photo, notes []beli.TextNote) *contentIndex
 		if strings.TrimSpace(n.Value) == "" {
 			continue
 		}
-		active = append(active, *n)
+		active = append(active, i)
 	}
-	slices.SortStableFunc(active, func(a, b beli.TextNote) int {
+	slices.SortFunc(active, func(x, y int) int {
+		a, b := &notes[x], &notes[y]
 		return cmp.Or(
 			cmp.Compare(a.Business, b.Business),
 			strings.Compare(a.StartDT, b.StartDT),
 			cmp.Compare(a.ID, b.ID),
 		)
 	})
-	idx.notes = active
+	idx.noteIdx = active
 	idx.noteSpans = make(map[int][2]int, len(active))
-	for i, n := range active {
-		span, ok := idx.noteSpans[n.Business]
+	for i, noteIndex := range active {
+		business := notes[noteIndex].Business
+		span, ok := idx.noteSpans[business]
 		if !ok {
 			span = [2]int{i, i}
 		}
 		span[1] = i + 1
-		idx.noteSpans[n.Business] = span
+		idx.noteSpans[business] = span
 	}
 
-	type photoRef struct {
-		idx int
-		url string
-	}
 	refs := make([]photoRef, 0, len(photos))
 	for i := range photos {
 		p := &photos[i]
@@ -66,7 +68,7 @@ func buildContentIndex(photos []beli.Photo, notes []beli.TextNote) *contentIndex
 		}
 		refs = append(refs, photoRef{idx: i, url: imageURL})
 	}
-	slices.SortStableFunc(refs, func(x, y photoRef) int {
+	slices.SortFunc(refs, func(x, y photoRef) int {
 		a, b := &photos[x.idx], &photos[y.idx]
 		return cmp.Or(
 			cmp.Compare(a.Business, b.Business),
@@ -74,17 +76,10 @@ func buildContentIndex(photos []beli.Photo, notes []beli.TextNote) *contentIndex
 			cmp.Compare(a.ID, b.ID),
 		)
 	})
-	order := make([]int, len(refs))
-	sortedURLs := make([]string, len(refs))
-	for pos, ref := range refs {
-		order[pos] = ref.idx
-		sortedURLs[pos] = ref.url
-	}
-	idx.photoIdx = order
-	idx.photoURLs = sortedURLs
-	idx.photoSpans = make(map[int][2]int, len(order))
-	for pos, photoIndex := range order {
-		biz := photos[photoIndex].Business
+	idx.photoRefs = refs
+	idx.photoSpans = make(map[int][2]int, len(refs))
+	for pos := range refs {
+		biz := photos[refs[pos].idx].Business
 		span, ok := idx.photoSpans[biz]
 		if !ok {
 			span = [2]int{pos, pos}
@@ -95,12 +90,12 @@ func buildContentIndex(photos []beli.Photo, notes []beli.TextNote) *contentIndex
 	return idx
 }
 
-func (idx *contentIndex) notesFor(business int) []beli.TextNote {
+func (idx *contentIndex) notesFor(business int) []int {
 	span, ok := idx.noteSpans[business]
 	if !ok {
 		return nil
 	}
-	return idx.notes[span[0]:span[1]]
+	return idx.noteIdx[span[0]:span[1]]
 }
 
 func (idx *contentIndex) photoSpan(business int) (start, end int, ok bool) {

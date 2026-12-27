@@ -1,10 +1,15 @@
 package export
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -100,6 +105,37 @@ func (s *concurrentSource) GetUserPhotos(ctx context.Context, userID string) ([]
 func (s *concurrentSource) GetUserNotes(ctx context.Context, userID, field string) ([]beli.TextNote, error) {
 	s.pause()
 	return s.fakeSource.GetUserNotes(ctx, userID, field)
+}
+
+type failFastSource struct {
+	fakeSource
+	canceled atomic.Int32
+	boom     error
+}
+
+func (s *failFastSource) GetRankings(ctx context.Context, _, cat string) ([]beli.Ranking, error) {
+	if cat != "BAK" {
+		return nil, s.boom
+	}
+	select {
+	case <-ctx.Done():
+		s.canceled.Store(1)
+		return nil, ctx.Err()
+	case <-time.After(200 * time.Millisecond):
+		return nil, nil
+	}
+}
+
+func TestFetchExportDataCancelsSiblingRequests(t *testing.T) {
+	boom := errors.New("boom")
+	src := &failFastSource{boom: boom}
+	_, _, _, _, err := fetchExportData(context.Background(), src, "u-1", FetchPlan{Categories: []string{"BAK", "RES"}, Need: NeedRankings}, 2)
+	if !errors.Is(err, boom) {
+		t.Fatalf("fetchExportData error = %v, want %v", err, boom)
+	}
+	if src.canceled.Load() != 1 {
+		t.Fatal("sibling ranking fetch was not canceled")
+	}
 }
 
 func TestRunFetchesConcurrentlyInDeterministicOrder(t *testing.T) {
@@ -216,6 +252,47 @@ func TestRunExportCreatesAllArtifacts(t *testing.T) {
 	}
 }
 
+func TestAssembleSortsAfterInPlaceCompaction(t *testing.T) {
+	user := &beli.User{ID: "u-1", Username: "tester"}
+	rankings := []beli.Ranking{
+		{ID: 1, Category: "RES", Value: 7.0, Business: beli.Business{ID: 201, Name: "Zed"}},
+		{ID: 2, Category: "RES", Value: 10.0, Business: beli.Business{ID: 202, Name: "Skipped"}},
+		{ID: 3, Category: "RES", Value: 9.0, Business: beli.Business{ID: 203, Name: "Beta"}},
+		{ID: 4, Category: "RES", Value: 9.0, Business: beli.Business{ID: 204, Name: "Alpha"}},
+	}
+	notes := []beli.TextNote{
+		{ID: 1, Business: 201, Value: "note", StartDT: "2026-01-01"},
+		{ID: 2, Business: 203, Value: "note", StartDT: "2026-01-01"},
+		{ID: 3, Business: 204, Value: "note", StartDT: "2026-01-01"},
+	}
+	ds := Assemble(user, rankings, nil, nil, notes, nil, []string{"RES"}, &Options{OnlyWithContent: true, Concurrency: 3, StarThresholds: DefaultStarThresholds()})
+	got := make([]int, len(ds.Places))
+	for i := range ds.Places {
+		got[i] = ds.Places[i].BusinessID
+	}
+	want := []int{204, 203, 201}
+	if !slices.Equal(got, want) {
+		t.Fatalf("place order = %v, want %v", got, want)
+	}
+}
+
+func TestSlugifyASCIIAndUnicodeOutput(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{"Cafe / Bistro!", "cafe-bistro"},
+		{"UPPER case--plus+++42", "upper-case-plus-42"},
+		{"美味 Café", "美味-café"},
+		{"", "place"},
+		{"!!!", "place"},
+	} {
+		if got := Slugify(tc.input); got != tc.want {
+			t.Errorf("Slugify(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
 func TestSlugifyPreservesUTF8Runes(t *testing.T) {
 	longCJK := "Very Long Restaurant Name Downtown Vancouver 美味中餐厅火锅小酒馆特色菜品推荐测试名称"
 	got := Slugify(longCJK)
@@ -224,6 +301,80 @@ func TestSlugifyPreservesUTF8Runes(t *testing.T) {
 	}
 	if len([]rune(got)) > 64 {
 		t.Fatalf("Slugify exceeded 64 runes: %d", len([]rune(got)))
+	}
+}
+
+func TestWriteExportJSONMatchesEncoderFormat(t *testing.T) {
+	ds := &Dataset{
+		ExportedAt: "2026-01-01T00:00:00Z",
+		User:       UserSummary{ID: "u-1", Username: "tester"},
+		Places: []PlaceExport{
+			{BusinessID: 101, Name: "Cafe", Category: "RES", Score: 9.4, SuggestedStars: 5},
+		},
+		Summary: Summary{TotalPlaces: 1, Categories: []string{"RES"}},
+	}
+	path := filepath.Join(t.TempDir(), "export.json")
+	if err := writeExportJSON(path, ds); err != nil {
+		t.Fatalf("writeExportJSON: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want bytes.Buffer
+	enc := json.NewEncoder(&want)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(ds); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want.Bytes()) {
+		t.Fatalf("export.json mismatch:\ngot  %q\nwant %q", got, want.Bytes())
+	}
+}
+
+func TestWriteCSVMatchesEncodingCSV(t *testing.T) {
+	places := []PlaceExport{
+		{
+			BusinessID: 101, PlaceID: "place,1", Name: `Cafe "A"`, Category: "RES", City: " Seattle", Country: "US",
+			Score: 9.45, SuggestedStars: 5, LatestVisitDate: "2026-01-02", Notes: "line one\nline two",
+			PhotoDir: `\.`, SuggestedReviewText: "comma, text", GoogleMapsURL: "https://example.test/?a=1&b=2", GoogleMapsWriteReviewURL: "https://example.test/review",
+			Photos: []PhotoExport{{ID: 1}},
+		},
+	}
+	path := filepath.Join(t.TempDir(), "reviews.csv")
+	if err := writeCSV(path, places); err != nil {
+		t.Fatalf("writeCSV: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want bytes.Buffer
+	w := csv.NewWriter(&want)
+	header := []string{
+		"business_id", "name", "category", "city", "country", "place_id",
+		"beli_score", "suggested_stars", "latest_visit_date", "notes",
+		"photo_count", "photo_dir", "suggested_review_text", "google_maps_url", "google_maps_write_review_url",
+	}
+	if err := w.Write(header); err != nil {
+		t.Fatal(err)
+	}
+	for i := range places {
+		p := &places[i]
+		if err := w.Write([]string{
+			strconv.Itoa(p.BusinessID), p.Name, p.Category, p.City, p.Country, p.PlaceID,
+			strconv.FormatFloat(p.Score, 'f', 1, 64), strconv.Itoa(p.SuggestedStars), p.LatestVisitDate, p.Notes,
+			strconv.Itoa(len(p.Photos)), p.PhotoDir, p.SuggestedReviewText, p.GoogleMapsURL, p.GoogleMapsWriteReviewURL,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want.Bytes()) {
+		t.Fatalf("reviews.csv mismatch:\ngot  %q\nwant %q", got, want.Bytes())
 	}
 }
 

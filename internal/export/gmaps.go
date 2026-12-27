@@ -1,6 +1,7 @@
 package export
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -76,8 +77,19 @@ func GoogleMapsWriteReviewURL(placeID string) string {
 }
 
 func BuildSuggestedReviewText(notes string, photos []PhotoExport) string {
-	var parts []string
 	trimmedNotes := strings.TrimSpace(notes)
+	hasDescriptions := false
+	for i := range photos {
+		if strings.TrimSpace(photos[i].Description) != "" {
+			hasDescriptions = true
+			break
+		}
+	}
+	if !hasDescriptions {
+		return trimmedNotes
+	}
+
+	var parts []string
 	if trimmedNotes != "" {
 		parts = append(parts, trimmedNotes)
 	}
@@ -114,24 +126,9 @@ func BuildSuggestedReviewText(notes string, photos []PhotoExport) string {
 	return strings.Join(parts, "\n\n")
 }
 
-type helperViewData struct {
-	Username     string
-	ExportedAt   string
-	OutputAbs    string
-	Places       []helperPlaceView
-	Categories   []string
-	SeedDoneJSON string
-}
-
-type helperPlaceView struct {
-	PlaceExport
-	StarsOn        string
-	StarsOff       string
-	ScoreTier      string
-	AbsPhotoDir    string
-	HasNotes       bool
-	HasPhotos      bool
-	LocationString string
+type helperRenderData struct {
+	outputAbs    string
+	seedDoneJSON string
 }
 
 var starGlyphs = [6]string{"", "★", "★★", "★★★", "★★★★", "★★★★★"}
@@ -162,41 +159,11 @@ func scoreTier(score float64) string {
 	}
 }
 
-func buildHelperViewData(ds *Dataset, outputDir string) *helperViewData {
+func buildHelperRenderData(outputDir string) helperRenderData {
 	absOut, err := filepath.Abs(outputDir)
 	if err != nil {
 		absOut = outputDir
 	}
-
-	views := make([]helperPlaceView, 0, len(ds.Places))
-	for i := range ds.Places {
-		p := ds.Places[i]
-		absPhotoDir := ""
-		if p.PhotoDir != "" {
-			absPhotoDir = filepath.Join(absOut, filepath.FromSlash(p.PhotoDir))
-		}
-		locParts := make([]string, 0, 2)
-		for _, s := range []string{p.Neighborhood, p.City} {
-			if strings.TrimSpace(s) != "" {
-				locParts = append(locParts, strings.TrimSpace(s))
-			}
-		}
-		if strings.TrimSpace(p.City) == "" && strings.TrimSpace(p.Country) != "" {
-			locParts = append(locParts, strings.TrimSpace(p.Country))
-		}
-		stars := min(max(p.SuggestedStars, 0), 5)
-		views = append(views, helperPlaceView{
-			PlaceExport:    p,
-			StarsOn:        starGlyphs[stars],
-			StarsOff:       starGlyphs[5-stars],
-			ScoreTier:      scoreTier(p.Score),
-			AbsPhotoDir:    absPhotoDir,
-			HasNotes:       strings.TrimSpace(p.Notes) != "",
-			HasPhotos:      len(p.Photos) > 0,
-			LocationString: strings.Join(locParts, " · "),
-		})
-	}
-
 	seedIDs := []int{}
 	if prog, err := LoadProgress(outputDir); err == nil && len(prog.CompletedBusinessIDs) > 0 {
 		seedIDs = prog.CompletedBusinessIDs
@@ -205,17 +172,19 @@ func buildHelperViewData(ds *Dataset, outputDir string) *helperViewData {
 	if err != nil {
 		seedRaw = []byte("[]")
 	}
-
-	return &helperViewData{
-		Username:     ds.User.Username,
-		ExportedAt:   ds.ExportedAt,
-		OutputAbs:    absOut,
-		Places:       views,
-		Categories:   ds.Summary.Categories,
-		SeedDoneJSON: string(seedRaw),
-	}
+	return helperRenderData{outputAbs: absOut, seedDoneJSON: string(seedRaw)}
 }
 
 func WriteGoogleMapsHelperHTML(w io.Writer, ds *Dataset, outputDir string) error {
-	return renderHelperHTMLStatic(w, buildHelperViewData(ds, outputDir))
+	data := buildHelperRenderData(outputDir)
+	if bw, ok := w.(*bufio.Writer); ok {
+		return renderHelperHTMLStatic(bw, ds, data)
+	}
+	bw := acquireBufioWriter(w)
+	err := renderHelperHTMLStatic(bw, ds, data)
+	if flushErr := bw.Flush(); err == nil {
+		err = flushErr
+	}
+	releaseBufioWriter(bw)
+	return err
 }

@@ -221,8 +221,12 @@ func fetchExportData(ctx context.Context, src BeliSource, userID string, plan Fe
 	}
 
 	workerCount := min(concurrency, len(jobs))
+	workerCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	jobCh := make(chan exportFetchJob)
 	resultCh := make(chan exportFetchResult, len(jobs))
+	var firstErr error
+	var errOnce sync.Once
 	var wg sync.WaitGroup
 	for range workerCount {
 		wg.Add(1)
@@ -232,32 +236,43 @@ func fetchExportData(ctx context.Context, src BeliSource, userID string, plan Fe
 				res := exportFetchResult{job: job}
 				switch job.kind {
 				case fetchRankings:
-					res.rankings, res.err = src.GetRankings(ctx, userID, job.category)
+					res.rankings, res.err = src.GetRankings(workerCtx, userID, job.category)
 					if res.err != nil {
 						res.err = fmt.Errorf("fetch rankings for %s: %w", job.category, res.err)
 					}
 				case fetchBookmarks:
-					res.bookmarks, res.err = src.GetBookmarks(ctx, userID, job.category)
+					res.bookmarks, res.err = src.GetBookmarks(workerCtx, userID, job.category)
 					if res.err != nil {
 						res.err = fmt.Errorf("fetch bookmarks for %s: %w", job.category, res.err)
 					}
 				case fetchPhotos:
-					res.photos, res.err = src.GetUserPhotos(ctx, userID)
+					res.photos, res.err = src.GetUserPhotos(workerCtx, userID)
 					if res.err != nil {
 						res.err = fmt.Errorf("fetch photos: %w", res.err)
 					}
 				case fetchNotes:
-					res.notes, res.err = src.GetUserNotes(ctx, userID, "NOTES")
+					res.notes, res.err = src.GetUserNotes(workerCtx, userID, "NOTES")
 					if res.err != nil {
 						res.err = fmt.Errorf("fetch notes: %w", res.err)
 					}
+				}
+				if res.err != nil {
+					errOnce.Do(func() {
+						firstErr = res.err
+						cancel()
+					})
 				}
 				resultCh <- res
 			}
 		}()
 	}
+feedJobs:
 	for _, job := range jobs {
-		jobCh <- job
+		select {
+		case <-workerCtx.Done():
+			break feedJobs
+		case jobCh <- job:
+		}
 	}
 	close(jobCh)
 	wg.Wait()
@@ -265,12 +280,10 @@ func fetchExportData(ctx context.Context, src BeliSource, userID string, plan Fe
 
 	rankingsByCat := make([][]beli.Ranking, len(categories))
 	bookmarksByCat := make([][]beli.Bookmark, len(categories))
-	errs := make([]error, len(jobs))
 	var photos []beli.Photo
 	var notes []beli.TextNote
 	for res := range resultCh {
 		if res.err != nil {
-			errs[res.job.index] = res.err
 			continue
 		}
 		switch res.job.kind {
@@ -284,10 +297,11 @@ func fetchExportData(ctx context.Context, src BeliSource, userID string, plan Fe
 			notes = res.notes
 		}
 	}
-	for _, err := range errs {
-		if err != nil {
-			return nil, nil, nil, nil, err
-		}
+	if firstErr != nil {
+		return nil, nil, nil, nil, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, nil, err
 	}
 
 	totalRankings := 0

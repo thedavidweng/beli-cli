@@ -1,7 +1,9 @@
 package export
 
 import (
-	"io"
+	"bufio"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -338,210 +340,372 @@ applyFilters();
 `
 
 // htmlEscaper matches html/template's replacement set for text and attribute
-// contexts (& < > " '), so the static renderer emits byte-equivalent escaping.
+// contexts, so the static renderer emits byte-equivalent escaping.
 var htmlEscaper = strings.NewReplacer(
+	"\x00", "\uFFFD",
+	"\"", "&#34;",
 	"&", "&amp;",
+	"'", "&#39;",
+	"+", "&#43;",
 	"<", "&lt;",
 	">", "&gt;",
-	"\"", "&#34;",
-	"'", "&#39;",
 )
 
-func escHTML(sb *strings.Builder, s string) {
-	_, _ = htmlEscaper.WriteString(sb, s)
+type helperHTMLWriter struct {
+	bw  *bufio.Writer
+	err error
 }
 
-func escAttr(sb *strings.Builder, s string) {
-	_, _ = htmlEscaper.WriteString(sb, s)
+func (w *helperHTMLWriter) Write(p []byte) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	n, err := w.bw.Write(p)
+	if err != nil {
+		w.err = err
+	}
+	return n, err
 }
 
-func writeInt(sb *strings.Builder, n int) {
-	sb.WriteString(strconv.Itoa(n))
+func (w *helperHTMLWriter) WriteString(s string) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	n, err := w.bw.WriteString(s)
+	if err != nil {
+		w.err = err
+	}
+	return n, err
 }
 
-func writeBool(sb *strings.Builder, v bool) {
+func (w *helperHTMLWriter) writeString(s string) {
+	_, _ = w.WriteString(s)
+}
+
+func (w *helperHTMLWriter) writeByte(c byte) {
+	if w.err != nil {
+		return
+	}
+	if err := w.bw.WriteByte(c); err != nil {
+		w.err = err
+	}
+}
+
+func escHTML(w *helperHTMLWriter, s string) {
+	if w.err != nil {
+		return
+	}
+	if _, err := htmlEscaper.WriteString(w, s); err != nil {
+		w.err = err
+	}
+}
+
+func escAttr(w *helperHTMLWriter, s string) {
+	escHTML(w, s)
+}
+
+func writeInt(w *helperHTMLWriter, n int) {
+	var buf [20]byte
+	b := strconv.AppendInt(buf[:0], int64(n), 10)
+	for i := range b {
+		w.writeByte(b[i])
+	}
+}
+
+func writeBool(w *helperHTMLWriter, v bool) {
 	if v {
-		sb.WriteString("true")
+		w.writeString("true")
 	} else {
-		sb.WriteString("false")
+		w.writeString("false")
 	}
 }
 
-func writeScore1f(sb *strings.Builder, f float64) {
-	sb.WriteString(strconv.FormatFloat(f, 'f', 1, 64))
+func writeScore1f(w *helperHTMLWriter, f float64) {
+	var buf [64]byte
+	b := strconv.AppendFloat(buf[:0], f, 'f', 1, 64)
+	for i := range b {
+		w.writeByte(b[i])
+	}
 }
 
-// renderHelperHTMLStatic writes the helper page as a static shell plus
-// per-card strings.Builder rendering, replacing reflection-heavy html/template
-// execution. Output structure and escaping match the template exactly.
-func renderHelperHTMLStatic(w io.Writer, data *helperViewData) error {
-	var sb strings.Builder
-	est := len(helperShell0) + len(helperShell1) + len(helperShell2) + len(helperShell3) +
-		len(helperShell4) + len(helperShell5) + len(helperShell6) + len(helperShell7) + 2048*len(data.Places)
-	sb.Grow(est)
-
-	sb.WriteString(helperShell0)
-	escHTML(&sb, data.Username)
-	sb.WriteString(helperShell1)
-	writeInt(&sb, len(data.Places))
-	sb.WriteString(helperShell2)
-	for _, cat := range data.Categories {
-		sb.WriteString(`<option value="`)
-		escAttr(&sb, cat)
-		sb.WriteString(`">`)
-		escHTML(&sb, categoryLabel(cat))
-		sb.WriteString(`</option>`)
+func escURLAttr(w *helperHTMLWriter, s string) {
+	if !isSafeTemplateURL(s) {
+		escAttr(w, "#ZgotmplZ")
+		return
 	}
-	sb.WriteString(helperShell3)
-	for i := range data.Places {
-		renderHelperCard(&sb, &data.Places[i])
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '%' && i+2 < len(s) && isHexDigit(s[i+1]) && isHexDigit(s[i+2]) {
+			continue
+		}
+		passthrough := urlNormPassthrough(c)
+		if passthrough && c != '&' && c != '+' {
+			continue
+		}
+		if start < i {
+			w.writeString(s[start:i])
+		}
+		switch c {
+		case '&':
+			w.writeString("&amp;")
+		case '+':
+			w.writeString("&#43;")
+		default:
+			w.writeByte('%')
+			w.writeByte("0123456789abcdef"[c>>4])
+			w.writeByte("0123456789abcdef"[c&0xf])
+		}
+		start = i + 1
 	}
-	sb.WriteString(helperShell4)
-	escHTML(&sb, data.Username)
-	sb.WriteString(helperShell5)
-	escHTML(&sb, data.ExportedAt)
-	sb.WriteString(helperShell6)
-	sb.WriteString(data.SeedDoneJSON)
-	sb.WriteString(helperShell7)
-
-	_, err := io.WriteString(w, sb.String())
-	return err
+	if start < len(s) {
+		w.writeString(s[start:])
+	}
 }
 
-func renderHelperCard(sb *strings.Builder, p *helperPlaceView) {
-	id := strconv.Itoa(p.BusinessID)
-	sb.WriteString("\n")
-	sb.WriteString(`<article class="card" data-id="`)
-	sb.WriteString(id)
-	sb.WriteString(`" data-cat="`)
-	escAttr(sb, p.Category)
-	sb.WriteString(`" data-notes="`)
-	writeBool(sb, p.HasNotes)
-	sb.WriteString(`" data-photos="`)
-	writeBool(sb, p.HasPhotos)
-	sb.WriteString(`" data-search="`)
-	escAttr(sb, p.Name)
-	sb.WriteByte(' ')
-	escAttr(sb, p.City)
-	sb.WriteByte(' ')
-	escAttr(sb, p.Country)
-	sb.WriteByte(' ')
-	escAttr(sb, p.Neighborhood)
-	sb.WriteString(`">
+func isSafeTemplateURL(s string) bool {
+	protocol, _, ok := strings.Cut(s, ":")
+	if !ok || strings.Contains(protocol, "/") {
+		return true
+	}
+	return strings.EqualFold(protocol, "http") || strings.EqualFold(protocol, "https") || strings.EqualFold(protocol, "mailto")
+}
+
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+func urlNormPassthrough(c byte) bool {
+	switch c {
+	case '!', '#', '$', '&', '*', '+', ',', '/', ':', ';', '=', '?', '@', '[', ']', '-', '.', '_', '~':
+		return true
+	}
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+func renderHelperHTMLStatic(bw *bufio.Writer, ds *Dataset, data helperRenderData) error {
+	w := &helperHTMLWriter{bw: bw}
+	w.writeString(helperShell0)
+	escHTML(w, ds.User.Username)
+	w.writeString(helperShell1)
+	writeInt(w, len(ds.Places))
+	w.writeString(helperShell2)
+	for _, cat := range ds.Summary.Categories {
+		w.writeString(`<option value="`)
+		escAttr(w, cat)
+		w.writeString(`">`)
+		escHTML(w, categoryLabel(cat))
+		w.writeString(`</option>`)
+	}
+	w.writeString(helperShell3)
+	for i := range ds.Places {
+		renderHelperCard(w, &ds.Places[i], data.outputAbs)
+	}
+	w.writeString(helperShell4)
+	escHTML(w, ds.User.Username)
+	w.writeString(helperShell5)
+	escHTML(w, ds.ExportedAt)
+	w.writeString(helperShell6)
+	w.writeString(data.seedDoneJSON)
+	w.writeString(helperShell7)
+	return w.err
+}
+
+func renderHelperCard(w *helperHTMLWriter, p *PlaceExport, outputAbs string) {
+	stars := min(max(p.SuggestedStars, 0), 5)
+	w.writeString("\n")
+	w.writeString(`<article class="card" data-id="`)
+	writeInt(w, p.BusinessID)
+	w.writeString(`" data-cat="`)
+	escAttr(w, p.Category)
+	w.writeString(`" data-notes="`)
+	writeBool(w, strings.TrimSpace(p.Notes) != "")
+	w.writeString(`" data-photos="`)
+	writeBool(w, len(p.Photos) > 0)
+	w.writeString(`" data-search="`)
+	escAttr(w, p.Name)
+	w.writeByte(' ')
+	escAttr(w, p.City)
+	w.writeByte(' ')
+	escAttr(w, p.Country)
+	w.writeByte(' ')
+	escAttr(w, p.Neighborhood)
+	w.writeString(`">
   <div class="head">
     <div class="score tier-`)
-	sb.WriteString(p.ScoreTier)
-	sb.WriteString(`" style="--s:`)
-	writeScore1f(sb, p.Score)
-	sb.WriteString(`" title="Beli score"><span>`)
-	writeScore1f(sb, p.Score)
-	sb.WriteString(`</span></div>
+	w.writeString(scoreTier(p.Score))
+	w.writeString(`" style="--s:`)
+	writeScore1f(w, p.Score)
+	w.writeString(`" title="Beli score"><span>`)
+	writeScore1f(w, p.Score)
+	w.writeString(`</span></div>
     <div class="info">
       <h2 class="title">`)
-	escHTML(sb, p.Name)
-	sb.WriteString(`</h2>
+	escHTML(w, p.Name)
+	w.writeString(`</h2>
       <p class="sub">`)
-	if p.LocationString != "" {
-		escHTML(sb, p.LocationString)
-		sb.WriteString(` · `)
+	if writeHelperLocation(w, p) {
+		w.writeString(` · `)
 	}
-	escHTML(sb, categoryLabel(p.Category))
-	sb.WriteString(`</p>
+	escHTML(w, categoryLabel(p.Category))
+	w.writeString(`</p>
       <p class="sub2"><span class="stars" role="img" aria-label="Suggested Google rating: `)
-	writeInt(sb, p.SuggestedStars)
-	sb.WriteString(` of 5" title="Suggested Google rating: `)
-	writeInt(sb, p.SuggestedStars)
-	sb.WriteString(` of 5">`)
-	sb.WriteString(p.StarsOn)
-	sb.WriteString(`<span class="off">`)
-	sb.WriteString(p.StarsOff)
-	sb.WriteString(`</span></span>`)
+	writeInt(w, p.SuggestedStars)
+	w.writeString(` of 5" title="Suggested Google rating: `)
+	writeInt(w, p.SuggestedStars)
+	w.writeString(` of 5">`)
+	w.writeString(starGlyphs[stars])
+	w.writeString(`<span class="off">`)
+	w.writeString(starGlyphs[5-stars])
+	w.writeString(`</span></span>`)
 	if p.LatestVisitDate != "" {
-		sb.WriteString(`<span class="num">Visited `)
-		escHTML(sb, p.LatestVisitDate)
-		sb.WriteString(`</span>`)
+		w.writeString(`<span class="num">Visited `)
+		escHTML(w, p.LatestVisitDate)
+		w.writeString(`</span>`)
 	}
-	sb.WriteString(`</p>
+	w.writeString(`</p>
     </div>
     <label class="done"><input type="checkbox" class="done-toggle" data-id="`)
-	sb.WriteString(id)
-	sb.WriteString(`"><span class="check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-6.5"/></svg></span>Done</label>
+	writeInt(w, p.BusinessID)
+	w.writeString(`"><span class="check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-6.5"/></svg></span>Done</label>
   </div>
   <textarea class="draft" data-id="`)
-	sb.WriteString(id)
-	sb.WriteString(`" rows="2" aria-label="Review for `)
-	escAttr(sb, p.Name)
-	sb.WriteString(`" placeholder="Write your Google Maps review">`)
-	escHTML(sb, p.SuggestedReviewText)
-	sb.WriteString(`</textarea>
+	writeInt(w, p.BusinessID)
+	w.writeString(`" rows="2" aria-label="Review for `)
+	escAttr(w, p.Name)
+	w.writeString(`" placeholder="Write your Google Maps review">`)
+	escHTML(w, p.SuggestedReviewText)
+	w.writeString(`</textarea>
   <div class="actions">
     <a class="btn primary" href="`)
-	escAttr(sb, p.GoogleMapsURL)
-	sb.WriteString(`" target="_blank" rel="noopener">Add Photos / Review</a>
+	escURLAttr(w, p.GoogleMapsURL)
+	w.writeString(`" target="_blank" rel="noopener">Add Photos / Review</a>
     `)
 	if p.GoogleMapsWriteReviewURL != "" {
-		sb.WriteString(`<a class="btn" href="`)
-		escAttr(sb, p.GoogleMapsWriteReviewURL)
-		sb.WriteString(`" target="_blank" rel="noopener">Quick Rate</a>`)
+		w.writeString(`<a class="btn" href="`)
+		escURLAttr(w, p.GoogleMapsWriteReviewURL)
+		w.writeString(`" target="_blank" rel="noopener">Quick Rate</a>`)
 	}
-	sb.WriteString(`
+	w.writeString(`
     <button type="button" class="btn quiet copy-review" data-id="`)
-	sb.WriteString(id)
-	sb.WriteString(`">Copy Review</button>
+	writeInt(w, p.BusinessID)
+	w.writeString(`">Copy Review</button>
     `)
-	if p.AbsPhotoDir != "" {
-		sb.WriteString(`<button type="button" class="btn quiet copy-path" data-path="`)
-		escAttr(sb, p.AbsPhotoDir)
-		sb.WriteString(`"><span>Copy <span class="wide">Photo </span>Folder</span><span class="num">(`)
-		writeInt(sb, len(p.Photos))
-		sb.WriteString(`)</span></button>`)
+	if p.PhotoDir != "" {
+		w.writeString(`<button type="button" class="btn quiet copy-path" data-path="`)
+		writeAbsPhotoDir(w, outputAbs, p.PhotoDir)
+		w.writeString(`"><span>Copy <span class="wide">Photo </span>Folder</span><span class="num">(`)
+		writeInt(w, len(p.Photos))
+		w.writeString(`)</span></button>`)
 	}
-	sb.WriteString(`
+	w.writeString(`
   </div>
   `)
 	if len(p.Photos) > 0 {
-		sb.WriteString(`
+		w.writeString(`
   <div class="gallery">
     `)
 		for i := range p.Photos {
-			renderHelperPhoto(sb, &p.Photos[i])
+			renderHelperPhoto(w, &p.Photos[i])
 		}
-		sb.WriteString(`
+		w.writeString(`
   </div>
   `)
 	}
-	sb.WriteString(`
+	w.writeString(`
 </article>
 `)
 }
 
-func renderHelperPhoto(sb *strings.Builder, ph *PhotoExport) {
-	sb.WriteString(`
+func writeHelperLocation(w *helperHTMLWriter, p *PlaceExport) bool {
+	wrote := false
+	city := strings.TrimSpace(p.City)
+	if neighborhood := strings.TrimSpace(p.Neighborhood); neighborhood != "" {
+		escHTML(w, neighborhood)
+		wrote = true
+	}
+	if city != "" {
+		if wrote {
+			w.writeString(` · `)
+		}
+		escHTML(w, city)
+		wrote = true
+	}
+	if city == "" {
+		if country := strings.TrimSpace(p.Country); country != "" {
+			if wrote {
+				w.writeString(` · `)
+			}
+			escHTML(w, country)
+			wrote = true
+		}
+	}
+	return wrote
+}
+
+func writeAbsPhotoDir(w *helperHTMLWriter, outputAbs, photoDir string) {
+	if filepath.Clean(outputAbs) != outputAbs || !isCleanRelativeSlashPath(photoDir) {
+		escAttr(w, filepath.Join(outputAbs, filepath.FromSlash(photoDir)))
+		return
+	}
+	escAttr(w, outputAbs)
+	if outputAbs != "" && !os.IsPathSeparator(outputAbs[len(outputAbs)-1]) {
+		w.writeByte(os.PathSeparator)
+	}
+	if os.PathSeparator != '/' {
+		photoDir = strings.ReplaceAll(photoDir, "/", string(os.PathSeparator))
+	}
+	escAttr(w, photoDir)
+}
+
+func isCleanRelativeSlashPath(path string) bool {
+	if !strings.HasPrefix(path, "photos/") || path[len(path)-1] == '/' {
+		return false
+	}
+	if os.PathSeparator != '/' && strings.ContainsRune(path, '\\') {
+		return false
+	}
+	start := 0
+	for i := 0; i <= len(path); i++ {
+		if i != len(path) && path[i] != '/' {
+			continue
+		}
+		element := path[start:i]
+		if element == "" || element == "." || element == ".." {
+			return false
+		}
+		start = i + 1
+	}
+	return true
+}
+
+func renderHelperPhoto(w *helperHTMLWriter, ph *PhotoExport) {
+	w.writeString(`
     <figure class="thumb" style="margin:0">
       `)
 	if ph.LocalPath != "" {
-		sb.WriteString(`<a href="`)
-		escAttr(sb, ph.LocalPath)
-		sb.WriteString(`" target="_blank"><img src="`)
-		escAttr(sb, ph.LocalPath)
-		sb.WriteString(`" loading="lazy" alt="`)
-		escAttr(sb, ph.Description)
-		sb.WriteString(`"></a>`)
+		w.writeString(`<a href="`)
+		escURLAttr(w, ph.LocalPath)
+		w.writeString(`" target="_blank"><img src="`)
+		escURLAttr(w, ph.LocalPath)
+		w.writeString(`" loading="lazy" alt="`)
+		escAttr(w, ph.Description)
+		w.writeString(`"></a>`)
 	}
-	sb.WriteString(`
+	w.writeString(`
       `)
 	if ph.Description != "" {
-		sb.WriteString(`<figcaption class="cap">`)
+		w.writeString(`<figcaption class="cap">`)
 		if ph.FavoriteDish {
-			sb.WriteString(`<b class="fav" title="Favorite dish" aria-label="Favorite dish">★</b>`)
+			w.writeString(`<b class="fav" title="Favorite dish" aria-label="Favorite dish">★</b>`)
 		}
-		sb.WriteString(`<span>`)
-		escHTML(sb, ph.Description)
-		sb.WriteString(`</span><button type="button" class="copy-caption" data-caption="`)
-		escAttr(sb, ph.Description)
-		sb.WriteString(`" aria-label="Copy caption" title="Copy caption"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2"/><path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5"/></svg></button></figcaption>`)
+		w.writeString(`<span>`)
+		escHTML(w, ph.Description)
+		w.writeString(`</span><button type="button" class="copy-caption" data-caption="`)
+		escAttr(w, ph.Description)
+		w.writeString(`" aria-label="Copy caption" title="Copy caption"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2"/><path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5"/></svg></button></figcaption>`)
 	}
-	sb.WriteString(`
+	w.writeString(`
     </figure>
     `)
 }

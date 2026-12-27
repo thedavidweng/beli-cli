@@ -2,7 +2,6 @@ package export
 
 import (
 	"cmp"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,10 +48,10 @@ func Assemble(
 	opts *Options,
 ) *Dataset {
 	idx := buildContentIndex(photos, notes)
+	places := make([]PlaceExport, len(rankings))
+	keep := make([]bool, len(rankings))
 
-	var placesWithNotes, placesWithPhotos, totalPhotos int
-
-	buildPlace := func(i int) *PlaceExport {
+	buildPlace := func(i int) bool {
 		r := &rankings[i]
 		b := &r.Business
 		score := r.Value
@@ -62,11 +61,11 @@ func Assemble(
 
 		bizNotes := idx.notesFor(b.ID)
 		var notesSB strings.Builder
-		for j := range bizNotes {
+		for j, noteIndex := range bizNotes {
 			if j > 0 {
 				notesSB.WriteString("\n\n")
 			}
-			notesSB.WriteString(strings.TrimSpace(bizNotes[j].Value))
+			notesSB.WriteString(strings.TrimSpace(notes[noteIndex].Value))
 		}
 		joinedNotes := notesSB.String()
 
@@ -77,19 +76,19 @@ func Assemble(
 		}
 
 		if opts.OnlyWithContent && joinedNotes == "" && photoCount == 0 {
-			return nil
+			return false
 		}
 
-		dirSlug := Slugify(b.Name) + "-" + strconv.Itoa(b.ID)
+		dirSlug := slugWithID(Slugify(b.Name), b.ID)
 		photoDir := ""
 		exportedPhotos := make([]PhotoExport, 0, photoCount)
 		if photoCount > 0 {
-			photoDir = path.Join("photos", dirSlug)
+			photoDir = "photos/" + dirSlug
 			for pos := spanStart; pos < spanEnd; pos++ {
-				p := &photos[idx.photoIdx[pos]]
-				imageURL := idx.photoURLs[pos]
+				ref := &idx.photoRefs[pos]
+				p := &photos[ref.idx]
+				imageURL := ref.url
 				ext := photoExt(imageURL)
-				relPath := photoDir + "/" + twoDigit(pos-spanStart+1) + "-" + strconv.Itoa(p.ID) + ext
 				exportedPhotos = append(exportedPhotos, PhotoExport{
 					ID:           p.ID,
 					Order:        p.Order,
@@ -97,12 +96,13 @@ func Assemble(
 					FavoriteDish: bool(p.FavoriteDish),
 					CreatedAt:    p.CreatedAt,
 					ImageURL:     imageURL,
-					LocalPath:    relPath,
+					LocalPath:    photoPath(photoDir, pos-spanStart+1, p.ID, ext),
 				})
 			}
 		}
 
-		return &PlaceExport{
+		out := &places[i]
+		*out = PlaceExport{
 			BusinessID:               b.ID,
 			PlaceID:                  b.PlaceID,
 			Name:                     b.Name,
@@ -129,13 +129,13 @@ func Assemble(
 			SuggestedStars:           ScoreToStars(score, opts.StarThresholds),
 			SuggestedReviewText:      BuildSuggestedReviewText(joinedNotes, exportedPhotos),
 		}
+		return true
 	}
 
-	results := make([]*PlaceExport, len(rankings))
 	workers := min(max(opts.Concurrency, 1), len(rankings))
 	if workers <= 1 {
 		for i := range rankings {
-			results[i] = buildPlace(i)
+			keep[i] = buildPlace(i)
 		}
 	} else {
 		var wg sync.WaitGroup
@@ -150,18 +150,20 @@ func Assemble(
 			go func() {
 				defer wg.Done()
 				for i := lo; i < hi; i++ {
-					results[i] = buildPlace(i)
+					keep[i] = buildPlace(i)
 				}
 			}()
 		}
 		wg.Wait()
 	}
-	kept := make([]*PlaceExport, 0, len(results))
-	for i := range results {
-		p := results[i]
-		if p == nil {
+
+	var placesWithNotes, placesWithPhotos, totalPhotos int
+	keptCount := 0
+	for i := range places {
+		if !keep[i] {
 			continue
 		}
+		p := &places[i]
 		if p.Notes != "" {
 			placesWithNotes++
 		}
@@ -169,18 +171,49 @@ func Assemble(
 			placesWithPhotos++
 			totalPhotos += len(p.Photos)
 		}
-		kept = append(kept, p)
+		if keptCount != i {
+			places[keptCount] = places[i]
+		}
+		keptCount++
 	}
+	if keptCount < len(places) {
+		clear(places[keptCount:])
+	}
+	places = places[:keptCount]
 
-	slices.SortFunc(kept, func(a, b *PlaceExport) int {
+	order := make([]int, keptCount)
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(x, y int) int {
+		a, b := &places[x], &places[y]
 		return cmp.Or(
 			cmp.Compare(b.Score, a.Score),
 			strings.Compare(a.Name, b.Name),
 		)
 	})
-	places := make([]PlaceExport, len(kept))
-	for i, p := range kept {
-		places[i] = *p
+	clear(keep[:keptCount])
+	for start := range order {
+		if keep[start] {
+			continue
+		}
+		if order[start] == start {
+			keep[start] = true
+			continue
+		}
+		tmp := places[start]
+		cur := start
+		for {
+			src := order[cur]
+			if src == start {
+				places[cur] = tmp
+				keep[cur] = true
+				break
+			}
+			places[cur] = places[src]
+			keep[cur] = true
+			cur = src
+		}
 	}
 
 	homeCity := ""
@@ -210,22 +243,55 @@ func Assemble(
 }
 
 func Slugify(s string) string {
+	var buf [64]byte
+	written := 0
+	prevDash := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return slugifyUnicodeTail(s, i, buf[:written], written, prevDash)
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			if written == 64 {
+				break
+			}
+			buf[written] = c
+			written++
+			prevDash = false
+		} else if written > 0 && written < 64 && !prevDash {
+			buf[written] = '-'
+			written++
+			prevDash = true
+		}
+	}
+	if written > 0 && buf[written-1] == '-' {
+		written--
+	}
+	if written == 0 {
+		return "place"
+	}
+	return string(buf[:written])
+}
+
+func slugifyUnicodeTail(s string, start int, prefix []byte, written int, prevDash bool) string {
 	var b strings.Builder
 	b.Grow(min(len(s), 96))
-	runesWritten := 0
-	prevDash := false
-	for _, r := range s {
+	_, _ = b.Write(prefix)
+	for _, r := range s[start:] {
 		r = unicode.ToLower(r)
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			if runesWritten == 64 {
+			if written == 64 {
 				break
 			}
 			b.WriteRune(r)
-			runesWritten++
+			written++
 			prevDash = false
-		} else if runesWritten > 0 && runesWritten < 64 && !prevDash {
+		} else if written > 0 && written < 64 && !prevDash {
 			b.WriteByte('-')
-			runesWritten++
+			written++
 			prevDash = true
 		}
 	}
@@ -234,6 +300,31 @@ func Slugify(s string) string {
 		return "place"
 	}
 	return out
+}
+
+func slugWithID(slug string, id int) string {
+	var buf [288]byte
+	b := buf[:0]
+	b = append(b, slug...)
+	b = append(b, '-')
+	b = strconv.AppendInt(b, int64(id), 10)
+	return string(b)
+}
+
+func photoPath(photoDir string, position, id int, ext string) string {
+	var buf [384]byte
+	b := buf[:0]
+	b = append(b, photoDir...)
+	b = append(b, '/')
+	if position < 10 {
+		b = append(b, '0', byte('0'+position))
+	} else {
+		b = strconv.AppendInt(b, int64(position), 10)
+	}
+	b = append(b, '-')
+	b = strconv.AppendInt(b, int64(id), 10)
+	b = append(b, ext...)
+	return string(b)
 }
 
 func photoExt(rawURL string) string {
@@ -253,11 +344,4 @@ func photoExt(rawURL string) string {
 	default:
 		return ".jpg"
 	}
-}
-
-func twoDigit(n int) string {
-	if n < 10 {
-		return "0" + strconv.Itoa(n)
-	}
-	return strconv.Itoa(n)
 }
