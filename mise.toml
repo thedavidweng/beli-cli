@@ -28,7 +28,7 @@ zizmor --no-online-audits .github/workflows
 """
 
 [tasks.conventions]
-run = "bash scripts/check-conventions.sh ."
+run = ["bash scripts/check-conventions.sh .", '''[ "$(wc -c < AGENTS.md)" -le 700 ] || { echo "AGENTS.md exceeds 700 bytes: move or trim content, do not raise the limit"; exit 1; }''']
 
 [tasks.gate]
 run = ["mise run fmt", "mise run build ::: test ::: lint ::: lint-workflows ::: conventions"]
