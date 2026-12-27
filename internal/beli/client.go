@@ -256,6 +256,9 @@ func (c *Client) GetLoggedIn(ctx context.Context) (*User, error) {
 		return nil, err
 	}
 	if len(decoded.Results) > 0 {
+		if decoded.Results[0].ID == "" {
+			return nil, errors.New("logged-in user response missing id")
+		}
 		return &decoded.Results[0], nil
 	}
 	user := decoded.User

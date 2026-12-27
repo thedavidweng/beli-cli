@@ -275,6 +275,22 @@ func TestGetLoggedInDecodeShapes(t *testing.T) {
 	}
 }
 
+func TestGetLoggedInRejectsEnvelopeUserWithoutID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{"username":"davy"}]}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(&ClientOptions{
+		OnboardBaseURL: srv.URL,
+		APIBaseURL:     srv.URL,
+		AccessToken:    testJWT(t, time.Now().Add(10*time.Minute)),
+	})
+	if _, err := c.GetLoggedIn(context.Background()); err == nil {
+		t.Fatal("expected missing-id error")
+	}
+}
+
 func TestGetRankingsPreservesQueryParamOrder(t *testing.T) {
 	var rawQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
