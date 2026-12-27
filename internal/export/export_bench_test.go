@@ -3,6 +3,7 @@ package export
 import (
 	"context"
 	"fmt"
+	"io"
 	"strconv"
 	"testing"
 	"time"
@@ -183,19 +184,66 @@ func BenchmarkWriteOutputs(b *testing.B) {
 }
 
 func BenchmarkSlugify(b *testing.B) {
-	inputs := []string{
-		"Bench Restaurant 美味 123 Downtown Vancouver",
-		"Café / Bistro! — A very long restaurant name with punctuation and spaces",
-		"美味中餐厅火锅小酒馆特色菜品推荐测试名称美味中餐厅火锅小酒馆特色菜品推荐测试名称",
-	}
-	b.ReportAllocs()
-	for b.Loop() {
-		for _, input := range inputs {
-			if Slugify(input) == "" {
-				b.Fatal("empty slug")
+	for _, tc := range []struct {
+		name   string
+		inputs []string
+	}{
+		{"ASCII", []string{"Bench Restaurant 123 Downtown Vancouver", "Cafe / Bistro! - A very long restaurant name with punctuation and spaces"}},
+		{"MixedUnicode", []string{"Bench Restaurant 美味 123 Downtown Vancouver", "Café / Bistro! — A very long restaurant name with punctuation and spaces"}},
+		{"Unicode", []string{"美味中餐厅火锅小酒馆特色菜品推荐测试名称美味中餐厅火锅小酒馆特色菜品推荐测试名称"}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				for _, input := range tc.inputs {
+					if Slugify(input) == "" {
+						b.Fatal("empty slug")
+					}
+				}
 			}
+		})
+	}
+}
+
+func BenchmarkRenderHelperHTML(b *testing.B) {
+	fx := benchInputs()
+	rankings := flattenRankings(fx.rankings, fx.categories)
+	ds := Assemble(fx.user, rankings, fx.labels, fx.photos, fx.notes, nil, fx.categories, benchmarkOptions())
+	dir := b.TempDir()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if err := WriteGoogleMapsHelperHTML(io.Discard, ds, dir); err != nil {
+			b.Fatal(err)
 		}
 	}
+}
+
+func BenchmarkBuildSuggestedReviewText(b *testing.B) {
+	notes := "Excellent broth and crisp dumplings."
+	withoutDescriptions := []PhotoExport{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}}
+	withDescriptions := []PhotoExport{
+		{ID: 1, Description: "Seasonal dish", FavoriteDish: true},
+		{ID: 2, Description: "Crisp dumplings"},
+		{ID: 3, Description: "Seasonal dish"},
+		{ID: 4},
+	}
+	b.Run("NoDescriptions", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if BuildSuggestedReviewText(notes, withoutDescriptions) == "" {
+				b.Fatal("empty review text")
+			}
+		}
+	})
+	b.Run("WithDescriptions", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if BuildSuggestedReviewText(notes, withDescriptions) == "" {
+				b.Fatal("empty review text")
+			}
+		}
+	})
 }
 
 func BenchmarkRunConcurrentFetch(b *testing.B) {
