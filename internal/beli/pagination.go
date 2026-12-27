@@ -138,7 +138,8 @@ func prefetchNumberedPages[T any](ctx context.Context, c *Client, template pageU
 		go func() {
 			defer wg.Done()
 			for page := range jobs {
-				if fetchCtx.Err() != nil {
+				if err := fetchCtx.Err(); err != nil {
+					errOnce.Do(func() { firstErr = err })
 					continue
 				}
 				env, err := fetchPage[T](fetchCtx, c, template.url(page))
