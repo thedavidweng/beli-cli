@@ -41,3 +41,17 @@ func TestAuditAppendAndRead(t *testing.T) {
 		t.Fatalf("unexpected audit tail: %+v", got)
 	}
 }
+
+func TestAuditAppendCreatesMissingDirectory(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "missing", "nested", "audit.jsonl")
+	if err := AppendAudit(p, &AuditEntry{Command: "bookmarks.add", Action: "add_bookmark", Target: "123", Status: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadAudit(p, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Action != "add_bookmark" {
+		t.Fatalf("unexpected audit entries: %+v", got)
+	}
+}

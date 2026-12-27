@@ -2,6 +2,7 @@ package safety
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,16 +82,22 @@ func AppendAudit(path string, entry *AuditEntry) error {
 	if entry.Timestamp == "" {
 		entry.Timestamp = time.Now().UTC().Format(time.RFC3339)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
 	raw, err := json.Marshal(entry)
 	if err != nil {
 		return err
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return err
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		f, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return err
+		}
 	}
 	_, writeErr := f.Write(append(raw, '\n'))
 	closeErr := f.Close()
@@ -117,20 +124,17 @@ func ReadAudit(path string, limit int) ([]AuditEntry, error) {
 	var all []AuditEntry
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
 			continue
 		}
 		var e AuditEntry
-		if err := json.Unmarshal([]byte(line), &e); err == nil {
+		if err := json.Unmarshal(line, &e); err == nil {
 			all = append(all, e)
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err
-	}
-	if limit > 0 && len(all) > limit {
-		all = all[len(all)-limit:]
 	}
 	return all, nil
 }

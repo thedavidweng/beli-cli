@@ -42,7 +42,11 @@ type UploadSummary struct {
 }
 
 func FilterQueue(ds *export.Dataset, done map[int]bool, opts QueueOptions) []*export.PlaceExport {
-	queue := make([]*export.PlaceExport, 0, len(ds.Places))
+	capacity := len(ds.Places)
+	if opts.Limit > 0 {
+		capacity = min(capacity, opts.Limit)
+	}
+	queue := make([]*export.PlaceExport, 0, capacity)
 	for i := range ds.Places {
 		p := &ds.Places[i]
 		if opts.BusinessID > 0 && p.BusinessID != opts.BusinessID {
@@ -69,11 +73,14 @@ func FilterQueue(ds *export.Dataset, done map[int]bool, opts QueueOptions) []*ex
 }
 
 func folderMatches(got, want string, businessID int) bool {
+	return folderMatchesCached(got, want, "-"+strconv.Itoa(businessID), businessID)
+}
+
+func folderMatchesCached(got, want, idSuffix string, businessID int) bool {
 	if got == want {
 		return true
 	}
-	suffix := "-" + strconv.Itoa(businessID)
-	return businessID > 0 && strings.HasSuffix(got, suffix) && strings.HasSuffix(want, suffix)
+	return businessID > 0 && strings.HasSuffix(got, idSuffix) && strings.HasSuffix(want, idSuffix)
 }
 
 func blankString(s string) bool {

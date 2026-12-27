@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,6 +22,19 @@ type Driver interface {
 
 type CUADriver struct {
 	Binary string
+}
+
+var cuaBufferPool = sync.Pool{
+	New: func() any {
+		return new(bytes.Buffer)
+	},
+}
+
+func pooledCUABuffer() *bytes.Buffer {
+	if buf, ok := cuaBufferPool.Get().(*bytes.Buffer); ok {
+		return buf
+	}
+	return new(bytes.Buffer)
 }
 
 func NewCUADriver() (*CUADriver, error) {
@@ -40,9 +54,18 @@ func (c *CUADriver) Call(ctx context.Context, tool string, args, out any) error 
 		return fmt.Errorf("marshal %s args: %w", tool, err)
 	}
 	cmd := exec.CommandContext(ctx, c.Binary, "call", tool, string(rawArgs))
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := pooledCUABuffer()
+	stderr := pooledCUABuffer()
+	stdout.Reset()
+	stderr.Reset()
+	defer func() {
+		stdout.Reset()
+		stderr.Reset()
+		cuaBufferPool.Put(stdout)
+		cuaBufferPool.Put(stderr)
+	}()
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {

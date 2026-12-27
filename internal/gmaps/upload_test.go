@@ -252,7 +252,7 @@ func TestScrollButtonIntoView(t *testing.T) {
 	}
 	initial := &axElement{Role: "AXButton", Label: "Add photos & videos", ElementToken: "s:add"}
 
-	got, err := u.scrollButtonIntoView(context.Background(), initial, "", planUploadSteps().scrollButton)
+	got, err := u.scrollButtonIntoView(context.Background(), initial, "", defaultUploadSteps.scrollButton)
 	if err != nil {
 		t.Fatalf("scrollButtonIntoView: %v", err)
 	}
@@ -320,7 +320,7 @@ func TestPollingExitsOnCanceledContext(t *testing.T) {
 		Target:  BrowserTarget{AppName: "Dia", PID: 100, WindowID: 10},
 	}
 
-	_, err := u.waitForPostReady(ctx, 1, planUploadSteps().postReady)
+	_, err := u.waitForPostReady(ctx, 1, defaultUploadSteps.postReady)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
