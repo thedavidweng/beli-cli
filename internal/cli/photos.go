@@ -41,7 +41,12 @@ func newPhotosCmd(g *GlobalOptions) *cobra.Command {
 				view := newTableView("PHOTO_ID\tBIZ_ID\tFAV\tDESCRIPTION\tURL", len(filtered))
 				for i := range filtered {
 					p := &filtered[i]
-					view.addRow(strconv.Itoa(p.ID), strconv.Itoa(p.Business), strconv.FormatBool(bool(p.FavoriteDish)), p.Description, p.BestImageURL())
+					view.cellInt(p.ID)
+					view.cellInt(p.Business)
+					view.cellBool(bool(p.FavoriteDish))
+					view.cell(p.Description)
+					view.cell(p.BestImageURL())
+					view.endRow()
 				}
 				return view.writeTo(g.Out)
 			})
@@ -56,12 +61,7 @@ func newPhotosCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Upload a photo to a Beli venue (requires --confirm)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := parseIntArg("business_id", args[0])
-			if err != nil {
-				return err
-			}
-			ctx := cmd.Context()
-			client, uid, err := g.withUser(ctx, "")
+			ctx, client, uid, bizID, err := g.businessTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}

@@ -8,24 +8,33 @@ import (
 )
 
 // FetchBookmarksByCategories fetches bookmarks for each category in parallel
-// and concatenates them in category order. The first category error fails the
-// whole call.
+// and concatenates them in category order. The first error cancels the rest.
 func FetchBookmarksByCategories(ctx context.Context, client *beli.Client, uid string, cats []string) ([]beli.Bookmark, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	perCat := make([][]beli.Bookmark, len(cats))
-	errs := make([]error, len(cats))
+	errCh := make(chan error, 1)
 	var wg sync.WaitGroup
 	wg.Add(len(cats))
 	for i, cat := range cats {
 		go func() {
 			defer wg.Done()
-			perCat[i], errs[i] = client.GetBookmarks(ctx, uid, cat)
+			var err error
+			perCat[i], err = client.GetBookmarks(ctx, uid, cat)
+			if err != nil {
+				select {
+				case errCh <- err:
+					cancel()
+				default:
+				}
+			}
 		}()
 	}
 	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			return nil, err
-		}
+	select {
+	case err := <-errCh:
+		return nil, err
+	default:
 	}
 	total := 0
 	for _, items := range perCat {

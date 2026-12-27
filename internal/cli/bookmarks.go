@@ -13,10 +13,6 @@ import (
 	"github.com/thedavidweng/beli-cli/internal/safety"
 )
 
-func fetchBookmarksByCategories(ctx context.Context, client *beli.Client, uid string, cats []string) ([]beli.Bookmark, error) {
-	return app.FetchBookmarksByCategories(ctx, client, uid, cats)
-}
-
 func newBookmarksCmd(g *GlobalOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "bookmarks",
@@ -37,7 +33,7 @@ func newBookmarksCmd(g *GlobalOptions) *cobra.Command {
 			if strings.TrimSpace(listCat) != "" {
 				cats = []string{strings.ToUpper(strings.TrimSpace(listCat))}
 			}
-			all, err := fetchBookmarksByCategories(ctx, client, uid, cats)
+			all, err := app.FetchBookmarksByCategories(ctx, client, uid, cats)
 			if err != nil {
 				return err
 			}
@@ -49,7 +45,12 @@ func newBookmarksCmd(g *GlobalOptions) *cobra.Command {
 				view := newTableView("BIZ_ID\tCAT\tNAME\tCITY\tPLACE_ID", len(all))
 				for i := range all {
 					b := &all[i]
-					view.addRow(strconv.Itoa(b.Business.ID), b.Category, b.Business.Name, b.Business.City, b.Business.PlaceID)
+					view.cellInt(b.Business.ID)
+					view.cell(b.Category)
+					view.cell(b.Business.Name)
+					view.cell(b.Business.City)
+					view.cell(b.Business.PlaceID)
+					view.endRow()
 				}
 				return view.writeTo(g.Out)
 			})
@@ -78,12 +79,7 @@ func newBookmarksCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Bookmark a business to Want-to-Try (requires --confirm)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := parseIntArg("business_id", args[0])
-			if err != nil {
-				return err
-			}
-			ctx := cmd.Context()
-			client, uid, err := g.withUser(ctx, "")
+			ctx, client, uid, bizID, err := g.businessTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -108,12 +104,7 @@ func newBookmarksCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Remove a Want-to-Try bookmark (requires --confirm)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := parseIntArg("business_id", args[0])
-			if err != nil {
-				return err
-			}
-			ctx := cmd.Context()
-			client, uid, err := g.withUser(ctx, "")
+			ctx, client, uid, bizID, err := g.businessTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}

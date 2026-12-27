@@ -2,10 +2,8 @@ package cli
 
 import (
 	"context"
-	"fmt"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -32,8 +30,12 @@ func newRankingsCmd(g *GlobalOptions) *cobra.Command {
 			return err
 		}
 
-		filtered := make([]export.PlaceExport, 0, len(ds.Places))
-		cityNeedle := strings.ToLower(strings.TrimSpace(cityFilter))
+		capacity := len(ds.Places)
+		if limit > 0 && limit < capacity {
+			capacity = limit
+		}
+		filtered := make([]export.PlaceExport, 0, capacity)
+		cityNeedle := newLowerNeedle(cityFilter)
 		for i := range ds.Places {
 			p := &ds.Places[i]
 			if hasNotes && strings.TrimSpace(p.Notes) == "" {
@@ -45,7 +47,7 @@ func newRankingsCmd(g *GlobalOptions) *cobra.Command {
 			if minScore > 0 && p.Score < minScore {
 				continue
 			}
-			if cityNeedle != "" && !strings.Contains(strings.ToLower(p.City), cityNeedle) {
+			if cityNeedle.active() && !cityNeedle.matches(p.City) {
 				continue
 			}
 			filtered = append(filtered, *p)
@@ -63,23 +65,28 @@ func newRankingsCmd(g *GlobalOptions) *cobra.Command {
 				header += "\tNOTES"
 			}
 			header += "\tPLACE_ID"
-			return printTable(g.Out, header, func(tw *tabwriter.Writer) {
-				for i := range filtered {
-					p := &filtered[i]
-					_, _ = fmt.Fprintf(tw, "%d\t%.1f\t%s\t%s\t%s", p.BusinessID, p.Score, p.Category, p.Name, p.City)
-					if hasPhotos {
-						_, _ = fmt.Fprintf(tw, "\t%d", len(p.Photos))
-					}
-					if hasNotes {
-						hasN := "no"
-						if p.Notes != "" {
-							hasN = "yes"
-						}
-						_, _ = fmt.Fprintf(tw, "\t%s", hasN)
-					}
-					_, _ = fmt.Fprintf(tw, "\t%s\n", p.PlaceID)
+			view := newTableView(header, len(filtered))
+			for i := range filtered {
+				p := &filtered[i]
+				view.cellInt(p.BusinessID)
+				view.cellFloat1(p.Score)
+				view.cell(p.Category)
+				view.cell(p.Name)
+				view.cell(p.City)
+				if hasPhotos {
+					view.cellInt(len(p.Photos))
 				}
-			})
+				if hasNotes {
+					hasN := "no"
+					if p.Notes != "" {
+						hasN = "yes"
+					}
+					view.cell(hasN)
+				}
+				view.cell(p.PlaceID)
+				view.endRow()
+			}
+			return view.writeTo(g.Out)
 		})
 	}
 
@@ -109,12 +116,7 @@ func newRankingsCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Rank a venue on Beli (requires --confirm)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := parseIntArg("business_id", args[0])
-			if err != nil {
-				return err
-			}
-			ctx := cmd.Context()
-			client, uid, err := g.withUser(ctx, "")
+			ctx, client, uid, bizID, err := g.businessTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -158,12 +160,7 @@ func newRankingsCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Soft-delete a venue ranking from your list (requires --confirm)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := parseIntArg("business_id", args[0])
-			if err != nil {
-				return err
-			}
-			ctx := cmd.Context()
-			client, uid, err := g.withUser(ctx, "")
+			ctx, client, uid, bizID, err := g.businessTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}

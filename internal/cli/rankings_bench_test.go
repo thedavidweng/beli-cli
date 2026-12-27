@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -117,6 +118,27 @@ func rankingsBenchFixture() *rankingsBenchSource {
 		}
 	}
 	return src
+}
+
+func BenchmarkRankingsTableRender10K(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		view := newTableView("BIZ_ID\tSCORE\tCAT\tNAME\tCITY\tPHOTOS\tNOTES\tPLACE_ID", 10000)
+		for j := 0; j < 10000; j++ {
+			view.cellInt(1000 + j)
+			view.cellFloat1(8.7)
+			view.cell("RES")
+			view.cell("Bench Restaurant")
+			view.cell("Vancouver")
+			view.cellInt(4)
+			view.cell("yes")
+			view.cell("place-1000")
+			view.endRow()
+		}
+		if err := view.writeTo(io.Discard); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 // BenchmarkRankingsListCollect measures the wall-clock cost of collecting the

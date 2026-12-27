@@ -49,6 +49,56 @@ func TestFetchPlaceInfoShape(t *testing.T) {
 	}
 }
 
+func TestFetchReferrals(t *testing.T) {
+	client, closeFn := newFanoutTestClient(t)
+	defer closeFn()
+	link, remaining, err := FetchReferrals(context.Background(), client, "user-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link != "https://example.com/ref" || remaining != 1 {
+		t.Fatalf("unexpected referral data: link %q remaining %d", link, remaining)
+	}
+}
+
+func TestFetchBookmarksByCategoriesCancelsRemaining(t *testing.T) {
+	barStarted := make(chan struct{})
+	barCanceled := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("category") {
+		case "BAR":
+			close(barStarted)
+			select {
+			case <-r.Context().Done():
+				close(barCanceled)
+			case <-time.After(2 * time.Second):
+				_, _ = fmt.Fprint(w, `{"results":[]}`)
+			}
+		case "RES":
+			<-barStarted
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			_, _ = fmt.Fprint(w, `{"results":[]}`)
+		}
+	}))
+	defer server.Close()
+	client := beli.NewClient(&beli.ClientOptions{
+		OnboardBaseURL: server.URL,
+		APIBaseURL:     server.URL,
+		MinInterval:    0,
+		AccessToken:    fanoutTestToken(),
+	})
+	_, err := FetchBookmarksByCategories(context.Background(), client, "user-1", []string{"BAR", "RES"})
+	if err == nil {
+		t.Fatal("expected category failure")
+	}
+	select {
+	case <-barCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("in-flight category request was not canceled")
+	}
+}
+
 func BenchmarkFetchProfileStats(b *testing.B) {
 	client, closeFn := newFanoutTestClient(b)
 	defer closeFn()

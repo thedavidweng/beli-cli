@@ -3,9 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -39,17 +37,16 @@ func newSearchCmd(g *GlobalOptions) *cobra.Command {
 					_, _ = fmt.Fprintln(g.Out, "No matching places found.")
 					return nil
 				}
-				return printTable(g.Out, "BIZ_ID\tCAT\tNAME\tADDRESS\tPLACE_ID", func(tw *tabwriter.Writer) {
-					for _, item := range preds {
-						p, ok := item.(map[string]any)
-						if !ok {
-							continue
-						}
-						sf, _ := p["structured_formatting"].(map[string]any)
-						_, _ = fmt.Fprintf(tw, "%v\t%v\t%v\t%v\t%v\n",
-							p["business"], p["default_category"], sf["main_text"], sf["secondary_text"], p["place_id"])
+				view := newTableView("BIZ_ID\tCAT\tNAME\tADDRESS\tPLACE_ID", len(preds))
+				for _, item := range preds {
+					p, ok := item.(map[string]any)
+					if !ok {
+						continue
 					}
-				})
+					sf, _ := p["structured_formatting"].(map[string]any)
+					view.addRow(fmt.Sprint(p["business"]), fmt.Sprint(p["default_category"]), fmt.Sprint(sf["main_text"]), fmt.Sprint(sf["secondary_text"]), fmt.Sprint(p["place_id"]))
+				}
+				return view.writeTo(g.Out)
 			})
 		},
 	}
@@ -85,7 +82,12 @@ func newDiscoverCmd(g *GlobalOptions) *cobra.Command {
 				view := newTableView("ID\tNAME\tCITY\tCUISINES\tPLACE_ID", len(items))
 				for i := range items {
 					b := &items[i]
-					view.addRow(strconv.Itoa(b.ID), b.Name, b.City, strings.Join(b.Cuisines, ","), b.PlaceID)
+					view.cellInt(b.ID)
+					view.cell(b.Name)
+					view.cell(b.City)
+					view.cell(strings.Join(b.Cuisines, ","))
+					view.cell(b.PlaceID)
+					view.endRow()
 				}
 				return view.writeTo(g.Out)
 			})
@@ -206,14 +208,6 @@ func newDiscoverCmd(g *GlobalOptions) *cobra.Command {
 	return cmd
 }
 
-func fetchPlaceInfo(ctx context.Context, client *beli.Client, uid string, bizID int, category string) map[string]any {
-	return app.FetchPlaceInfo(ctx, client, uid, bizID, category)
-}
-
-func fetchPlaceScores(ctx context.Context, client *beli.Client, uid string, bizID int) map[string]any {
-	return app.FetchPlaceScores(ctx, client, uid, bizID)
-}
-
 func newPlaceCmd(g *GlobalOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "place",
@@ -226,16 +220,11 @@ func newPlaceCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Aggregate full details for a business (count rated, rec score, friend notes, dishes, bookmark status)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := parseIntArg("business_id", args[0])
+			ctx, client, uid, bizID, err := g.businessTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}
-			ctx := cmd.Context()
-			client, uid, err := g.withUser(ctx, "")
-			if err != nil {
-				return err
-			}
-			data := fetchPlaceInfo(ctx, client, uid, bizID, infoCat)
+			data := app.FetchPlaceInfo(ctx, client, uid, bizID, infoCat)
 			return g.emit("place.info", data, nil)
 		},
 	}
@@ -307,16 +296,11 @@ func newPlaceCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Show rating count, histogram, and recommendation score for a business",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := parseIntArg("business_id", args[0])
+			ctx, client, uid, bizID, err := g.businessTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}
-			ctx := cmd.Context()
-			client, uid, err := g.withUser(ctx, "")
-			if err != nil {
-				return err
-			}
-			return g.emit("place.scores", fetchPlaceScores(ctx, client, uid, bizID), nil)
+			return g.emit("place.scores", app.FetchPlaceScores(ctx, client, uid, bizID), nil)
 		},
 	}
 
