@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -80,12 +79,11 @@ func newAuditCmd(g *GlobalOptions) *cobra.Command {
 					_, _ = fmt.Fprintln(g.Out, "No audit entries recorded.")
 					return nil
 				}
-				tw := tabwriter.NewWriter(g.Out, 0, 2, 2, ' ', 0)
-				_, _ = fmt.Fprintln(tw, "TIMESTAMP\tCOMMAND\tACTION\tTARGET\tSTATUS")
+				view := newTableView("TIMESTAMP\tCOMMAND\tACTION\tTARGET\tSTATUS", len(entries))
 				for _, e := range entries {
-					_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", e.Timestamp, e.Command, e.Action, e.Target, e.Status)
+					view.addRow(e.Timestamp, e.Command, e.Action, e.Target, e.Status)
 				}
-				return tw.Flush()
+				return view.writeTo(g.Out)
 			})
 		},
 	}

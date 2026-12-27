@@ -44,7 +44,10 @@ func newNotesCmd(g *GlobalOptions) *cobra.Command {
 			return g.emit("notes.list", active, func() error {
 				view := newTableView("BIZ_ID\tDATE\tNOTE", len(active))
 				for _, n := range active {
-					view.addRow(strconv.Itoa(n.Business), n.StartDT, strings.ReplaceAll(strings.TrimSpace(n.Value), "\n", " "))
+					view.cellInt(n.Business)
+					view.cell(n.StartDT)
+					view.cell(strings.ReplaceAll(strings.TrimSpace(n.Value), "\n", " "))
+					view.endRow()
 				}
 				return view.writeTo(g.Out)
 			})
@@ -57,12 +60,7 @@ func newNotesCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Set review note text for a business (requires --confirm)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := parseIntArg("business_id", args[0])
-			if err != nil {
-				return err
-			}
-			ctx := cmd.Context()
-			client, uid, err := g.withUser(ctx, "")
+			ctx, client, uid, bizID, err := g.businessTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -79,12 +77,7 @@ func newNotesCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Clear your review note for a business (requires --confirm)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := parseIntArg("business_id", args[0])
-			if err != nil {
-				return err
-			}
-			ctx := cmd.Context()
-			client, uid, err := g.withUser(ctx, "")
+			ctx, client, uid, bizID, err := g.businessTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -116,12 +109,7 @@ func newVisitsCmd(g *GlobalOptions) *cobra.Command {
 		Short: "List your visit dates for a business",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := parseIntArg("business_id", args[0])
-			if err != nil {
-				return err
-			}
-			ctx := cmd.Context()
-			client, uid, err := g.withUser(ctx, "")
+			ctx, client, uid, bizID, err := g.businessTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -143,12 +131,7 @@ func newVisitsCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Record a visit date for a business (requires --confirm)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := parseIntArg("business_id", args[0])
-			if err != nil {
-				return err
-			}
-			ctx := cmd.Context()
-			client, uid, err := g.withUser(ctx, "")
+			ctx, client, uid, bizID, err := g.businessTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}

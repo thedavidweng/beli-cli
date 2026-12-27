@@ -32,12 +32,14 @@ func BenchmarkPrintTable10K(b *testing.B) {
 // printTable + text/tabwriter path, as the byte-identity oracle.
 func printTableReference(header string, rows [][]string) string {
 	var out bytes.Buffer
-	err := printTable(&out, header, func(tw *tabwriter.Writer) {
-		for _, row := range rows {
-			_, _ = fmt.Fprintf(tw, "%s\n", strings.Join(row, "\t"))
-		}
-	})
-	if err != nil {
+	tw := tabwriter.NewWriter(&out, 0, 2, 2, ' ', 0)
+	if header != "" {
+		_, _ = fmt.Fprintln(tw, header)
+	}
+	for _, row := range rows {
+		_, _ = fmt.Fprintf(tw, "%s\n", strings.Join(row, "\t"))
+	}
+	if err := tw.Flush(); err != nil {
 		panic(err)
 	}
 	return out.String()
@@ -85,6 +87,21 @@ func TestTableViewMatchesPrintTable(t *testing.T) {
 	}
 }
 
+func TestTableViewTypedCellsMatchPrintTable(t *testing.T) {
+	view := newTableView("BIZ_ID\tSCORE\tFAV", 1)
+	view.cellInt(-123)
+	view.cellFloat1(8.5)
+	view.cellBool(true)
+	view.endRow()
+	var got bytes.Buffer
+	if err := view.writeTo(&got); err != nil {
+		t.Fatal(err)
+	}
+	if want := printTableReference("BIZ_ID\tSCORE\tFAV", [][]string{{"-123", "8.5", "true"}}); got.String() != want {
+		t.Fatalf("typed-cell mismatch: got %q want %q", got.String(), want)
+	}
+}
+
 func TestTableViewEmptyAndNoHeader(t *testing.T) {
 	view := newTableView("", 0)
 	var out bytes.Buffer
@@ -118,6 +135,23 @@ func TestTableViewEmbeddedTabsDoNotPanic(t *testing.T) {
 	}
 }
 
+func BenchmarkLowerNeedle10K(b *testing.B) {
+	needle := newLowerNeedle("van")
+	haystacks := [...]string{"Vancouver, BC", "Toronto, ON", "East Van", "Burnaby, BC"}
+	b.ReportAllocs()
+	for b.Loop() {
+		matches := 0
+		for i := 0; i < 10000; i++ {
+			if needle.matches(haystacks[i%len(haystacks)]) {
+				matches++
+			}
+		}
+		if matches != 5000 {
+			b.Fatalf("expected 5000 matches, got %d", matches)
+		}
+	}
+}
+
 func TestLowerNeedle(t *testing.T) {
 	if newLowerNeedle("  ").active() {
 		t.Fatal("blank needle should be inactive")
@@ -125,5 +159,8 @@ func TestLowerNeedle(t *testing.T) {
 	n := newLowerNeedle(" Van ")
 	if !n.active() || !n.matches("East Vancouver") || n.matches("toronto") {
 		t.Fatal("needle matching incorrect")
+	}
+	if !newLowerNeedle("é").matches("Café Émile") {
+		t.Fatal("unicode needle matching incorrect")
 	}
 }

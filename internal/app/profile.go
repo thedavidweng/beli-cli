@@ -24,3 +24,20 @@ func FetchProfileStats(ctx context.Context, client *beli.Client, uid string, yea
 	)
 	return stats
 }
+
+// FetchReferrals fetches referral data from its two independent endpoints in
+// parallel, preserving the referral link error before the invite count error.
+func FetchReferrals(ctx context.Context, client *beli.Client, uid string) (link string, remaining int, err error) {
+	var linkErr, remainingErr error
+	RunFanout(
+		func() { link, linkErr = client.GetReferralLink(ctx) },
+		func() { remaining, remainingErr = client.GetInvitesRemaining(ctx, uid) },
+	)
+	if linkErr != nil {
+		return "", 0, linkErr
+	}
+	if remainingErr != nil {
+		return "", 0, remainingErr
+	}
+	return link, remaining, nil
+}

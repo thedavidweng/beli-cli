@@ -89,7 +89,7 @@ func newProfileStatsCmd(g *GlobalOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			stats := fetchProfileStats(ctx, client, uid, year)
+			stats := app.FetchProfileStats(ctx, client, uid, year)
 			return g.emit("profile.stats", stats, func() error {
 				_, _ = fmt.Fprintf(g.Out, "App rank:        #%d\nRanked in year:  %d\nFollowers:       %d\nFollowing:       %d\nInvites left:    %d\nUnread notifs:   %d\n",
 					stats.AppRank, stats.RankedThisYear, stats.FollowersCount, stats.FollowingCount, stats.InvitesRemaining, stats.UnreadNotifCount)
@@ -103,10 +103,6 @@ func newProfileStatsCmd(g *GlobalOptions) *cobra.Command {
 	cmd.Flags().StringVar(&userID, "user", "", "target user UUID (defaults to signed-in user)")
 	cmd.Flags().IntVar(&year, "year", 0, "optional year for ranked count")
 	return cmd
-}
-
-func fetchProfileStats(ctx context.Context, client *beli.Client, uid string, year int) beli.ProfileStats {
-	return app.FetchProfileStats(ctx, client, uid, year)
 }
 
 func newProfileMemberCmd(g *GlobalOptions) *cobra.Command {
@@ -138,11 +134,7 @@ func newProfileReferralsCmd(g *GlobalOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			link, err := client.GetReferralLink(ctx)
-			if err != nil {
-				return err
-			}
-			rem, err := client.GetInvitesRemaining(ctx, uid)
+			link, rem, err := app.FetchReferrals(ctx, client, uid)
 			if err != nil {
 				return err
 			}

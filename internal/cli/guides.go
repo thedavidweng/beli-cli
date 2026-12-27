@@ -112,12 +112,7 @@ func newGuidesCmd(g *GlobalOptions) *cobra.Command {
 		Short: "Remove a venue from your guide items (requires --confirm)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bizID, err := parseIntArg("business_id", args[0])
-			if err != nil {
-				return err
-			}
-			ctx := cmd.Context()
-			client, uid, err := g.withUser(ctx, "")
+			ctx, client, uid, bizID, err := g.businessTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}
