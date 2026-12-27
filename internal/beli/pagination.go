@@ -3,14 +3,16 @@ package beli
 import (
 	"context"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 )
 
-func getResults[T any](ctx context.Context, c *Client, firstURL string) ([]T, error) {
-	return getPaginatedResults[T](ctx, c, firstURL)
+type PaginatedResponse[T any] struct {
+	Count    int     `json:"count"`
+	Next     *string `json:"next"`
+	Previous *string `json:"previous"`
+	Results  []T     `json:"results"`
 }
 
 func getPaginatedResults[T any](ctx context.Context, c *Client, firstURL string) ([]T, error) {
@@ -19,14 +21,20 @@ func getPaginatedResults[T any](ctx context.Context, c *Client, firstURL string)
 		return nil, err
 	}
 
-	all := append([]T(nil), first.Results...)
+	capacity := len(first.Results)
+	if first.Count > capacity {
+		capacity = first.Count
+	}
+	all := make([]T, len(first.Results), capacity)
+	copy(all, first.Results)
 	next := cleanNextURL(first.Next)
 	if next == "" {
 		return all, nil
 	}
 
 	pageSize := len(first.Results)
-	template, nextPage, ok := numberedPageTemplate(next, 0)
+	template, ok := splitPageURLTemplate(next)
+	nextPage := template.current
 	totalPages := 0
 	if first.Count > 0 && pageSize > 0 {
 		totalPages = (first.Count + pageSize - 1) / pageSize
@@ -39,8 +47,8 @@ func getPaginatedResults[T any](ctx context.Context, c *Client, firstURL string)
 	if err != nil {
 		return nil, err
 	}
-	for page := nextPage; page <= totalPages; page++ {
-		all = append(all, parallel[page]...)
+	for _, results := range parallel {
+		all = append(all, results...)
 	}
 	return all, nil
 }
@@ -58,49 +66,58 @@ func cleanNextURL(next *string) string {
 	return strings.TrimSpace(*next)
 }
 
-func numberedPageTemplate(rawURL string, page int) (template string, current int, ok bool) {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return "", 0, false
-	}
-	q := u.Query()
-	pageNumber, err := strconv.Atoi(q.Get("page"))
-	current = pageNumber
-	if err != nil || current < 1 {
-		return "", 0, false
-	}
-	if page == 0 {
-		return rawURL, current, true
-	}
-	rawQuery, replaced := replaceRawQueryPage(u.RawQuery, page)
-	if !replaced {
-		return "", 0, false
-	}
-	u.RawQuery = rawQuery
-	return u.String(), current, true
+type pageURLTemplate struct {
+	prefix  string
+	suffix  string
+	current int
 }
 
-func replaceRawQueryPage(rawQuery string, page int) (string, bool) {
-	parts := strings.Split(rawQuery, "&")
-	replaced := false
-	for i, part := range parts {
-		key, _, _ := strings.Cut(part, "=")
-		if key != "page" {
-			continue
+func (t pageURLTemplate) url(page int) string {
+	return t.prefix + strconv.Itoa(page) + t.suffix
+}
+
+func splitPageURLTemplate(rawURL string) (pageURLTemplate, bool) {
+	queryStart := strings.IndexByte(rawURL, '?')
+	if queryStart < 0 {
+		return pageURLTemplate{}, false
+	}
+	queryEnd := len(rawURL)
+	if fragmentOffset := strings.IndexByte(rawURL[queryStart+1:], '#'); fragmentOffset >= 0 {
+		queryEnd = queryStart + 1 + fragmentOffset
+	}
+
+	for partStart := queryStart + 1; partStart <= queryEnd; {
+		partEnd := queryEnd
+		if ampOffset := strings.IndexByte(rawURL[partStart:queryEnd], '&'); ampOffset >= 0 {
+			partEnd = partStart + ampOffset
 		}
-		parts[i] = key + "=" + strconv.Itoa(page)
-		replaced = true
+		part := rawURL[partStart:partEnd]
+		if strings.HasPrefix(part, "page=") {
+			valueStart := partStart + len("page=")
+			valueEnd := valueStart
+			for valueEnd < partEnd && rawURL[valueEnd] >= '0' && rawURL[valueEnd] <= '9' {
+				valueEnd++
+			}
+			if valueEnd > valueStart && valueEnd == partEnd {
+				current, err := strconv.Atoi(rawURL[valueStart:valueEnd])
+				if err == nil && current >= 1 {
+					return pageURLTemplate{
+						prefix:  rawURL[:valueStart],
+						suffix:  rawURL[valueEnd:],
+						current: current,
+					}, true
+				}
+			}
+		}
+		if partEnd == queryEnd {
+			break
+		}
+		partStart = partEnd + 1
 	}
-	return strings.Join(parts, "&"), replaced
+	return pageURLTemplate{}, false
 }
 
-type numberedPageResult[T any] struct {
-	page    int
-	results []T
-	err     error
-}
-
-func prefetchNumberedPages[T any](ctx context.Context, c *Client, template string, firstPage, totalPages int) (map[int][]T, error) {
+func prefetchNumberedPages[T any](ctx context.Context, c *Client, template pageURLTemplate, firstPage, totalPages int) ([][]T, error) {
 	pageCount := totalPages - firstPage + 1
 	jobs := make(chan int, pageCount)
 	for page := firstPage; page <= totalPages; page++ {
@@ -109,52 +126,38 @@ func prefetchNumberedPages[T any](ctx context.Context, c *Client, template strin
 	close(jobs)
 
 	workerCount := min(maxReadBurst, pageCount)
-	results := make(chan numberedPageResult[T], pageCount)
+	results := make([][]T, pageCount)
 	fetchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	var firstErr error
+	var errOnce sync.Once
 	var wg sync.WaitGroup
 	for range workerCount {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for page := range jobs {
-				pageURL, _, ok := numberedPageTemplate(template, page)
-				if !ok {
-					results <- numberedPageResult[T]{page: page, err: errInvalidPageTemplate}
+				if err := fetchCtx.Err(); err != nil {
+					errOnce.Do(func() { firstErr = err })
+					continue
+				}
+				env, err := fetchPage[T](fetchCtx, c, template.url(page))
+				if err != nil {
+					errOnce.Do(func() { firstErr = err })
 					cancel()
 					continue
 				}
-				env, err := fetchPage[T](fetchCtx, c, pageURL)
-				if err != nil {
-					cancel()
-				}
-				results <- numberedPageResult[T]{page: page, results: env.Results, err: err}
+				results[page-firstPage] = env.Results
 			}
 		}()
 	}
 	wg.Wait()
-	close(results)
-
-	out := make(map[int][]T, pageCount)
-	var firstErr error
-	for result := range results {
-		if result.err != nil && firstErr == nil {
-			firstErr = result.err
-		}
-		out[result.page] = result.results
-	}
 	if firstErr != nil {
 		return nil, firstErr
 	}
-	return out, nil
+	return results, nil
 }
-
-var errInvalidPageTemplate = errString("invalid numbered pagination template")
-
-type errString string
-
-func (e errString) Error() string { return string(e) }
 
 func getRemainingPagesSequential[T any](ctx context.Context, c *Client, all []T, nextURL string) ([]T, error) {
 	for nextURL != "" {

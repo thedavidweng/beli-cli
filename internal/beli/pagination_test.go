@@ -3,6 +3,7 @@ package beli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -103,13 +104,32 @@ func TestPaginationFallsBackForUnnumberedNext(t *testing.T) {
 
 func TestNumberedPageTemplatePreservesQueryOrder(t *testing.T) {
 	raw := "https://example.com/api/get-ranking/?user=u-1&category=RES&page=2"
-	got, current, ok := numberedPageTemplate(raw, 3)
-	if !ok || current != 2 {
-		t.Fatalf("numberedPageTemplate ok=%v current=%d", ok, current)
+	template, ok := splitPageURLTemplate(raw)
+	if !ok || template.current != 2 {
+		t.Fatalf("splitPageURLTemplate ok=%v current=%d", ok, template.current)
 	}
 	want := "https://example.com/api/get-ranking/?user=u-1&category=RES&page=3"
-	if got != want {
+	if got := template.url(3); got != want {
 		t.Fatalf("query order changed: got %q want %q", got, want)
+	}
+}
+
+func TestPrefetchNumberedPagesReturnsCancellation(t *testing.T) {
+	template, ok := splitPageURLTemplate("https://example.com/api/items/?page=2")
+	if !ok {
+		t.Fatal("invalid page template")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	c := NewClient(&ClientOptions{
+		OnboardBaseURL: "https://example.com",
+		APIBaseURL:     "https://example.com",
+		AccessToken:    testJWT(t, time.Now().Add(time.Hour)),
+	})
+	_, err := prefetchNumberedPages[TextNote](ctx, c, template, 2, 3)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context cancellation, got %v", err)
 	}
 }
 

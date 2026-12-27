@@ -2,7 +2,6 @@ package beli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -249,24 +248,24 @@ func (c *Client) pace(ctx context.Context) error {
 }
 
 func (c *Client) GetLoggedIn(ctx context.Context) (*User, error) {
-	var raw json.RawMessage
-	if err := c.doJSON(ctx, http.MethodGet, c.onboardBase+"/api/user/logged-in/", nil, true, &raw); err != nil {
-		return nil, err
-	}
-	var env struct {
+	var decoded struct {
+		User
 		Results []User `json:"results"`
 	}
-	if err := json.Unmarshal(raw, &env); err == nil && len(env.Results) > 0 {
-		return &env.Results[0], nil
+	if err := c.doJSON(ctx, http.MethodGet, c.onboardBase+"/api/user/logged-in/", nil, true, &decoded); err != nil {
+		return nil, err
 	}
-	var u User
-	if err := json.Unmarshal(raw, &u); err != nil {
-		return nil, fmt.Errorf("parse logged-in user: %w", err)
+	if len(decoded.Results) > 0 {
+		if decoded.Results[0].ID == "" {
+			return nil, errors.New("logged-in user response missing id")
+		}
+		return &decoded.Results[0], nil
 	}
-	if u.ID == "" {
+	user := decoded.User
+	if user.ID == "" {
 		return nil, errors.New("logged-in user response missing id")
 	}
-	return &u, nil
+	return &user, nil
 }
 
 func (c *Client) GetUserScores(ctx context.Context, userID string) ([]Score, error) {
@@ -283,14 +282,14 @@ func (c *Client) GetRankings(ctx context.Context, userID, category string) ([]Ra
 	u := fmt.Sprintf("%s/api/get-ranking/?user=%s&category=%s",
 		c.apiBase, url.QueryEscape(userID), url.QueryEscape(category))
 
-	return getResults[Ranking](ctx, c, u)
+	return getPaginatedResults[Ranking](ctx, c, u)
 }
 
 func (c *Client) GetBookmarks(ctx context.Context, userID, category string) ([]Bookmark, error) {
 	u := fmt.Sprintf("%s/api/get-bookmark/?user=%s&category=%s",
 		c.apiBase, url.QueryEscape(userID), url.QueryEscape(category))
 
-	return getResults[Bookmark](ctx, c, u)
+	return getPaginatedResults[Bookmark](ctx, c, u)
 }
 
 func (c *Client) GetUserPhotos(ctx context.Context, userID string) ([]Photo, error) {
@@ -298,7 +297,7 @@ func (c *Client) GetUserPhotos(ctx context.Context, userID string) ([]Photo, err
 	q.Set("user", userID)
 	u := fmt.Sprintf("%s/api/user-business-photos/?%s", c.apiBase, q.Encode())
 
-	return getResults[Photo](ctx, c, u)
+	return getPaginatedResults[Photo](ctx, c, u)
 }
 
 func (c *Client) GetUserNotes(ctx context.Context, userID, fieldName string) ([]TextNote, error) {

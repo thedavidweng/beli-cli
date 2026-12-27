@@ -2,8 +2,6 @@ package beli
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -81,51 +79,20 @@ func (c *Client) UnlikePhoto(ctx context.Context, userID string, photoID int) er
 }
 
 func (c *Client) UploadPhoto(ctx context.Context, userID string, businessID int, filePath, description string, favoriteDish bool) (any, error) {
-	const maxAttempts = 4
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		if err := c.pace(ctx); err != nil {
-			return nil, err
-		}
-		token, err := c.ensureAccessToken(ctx)
-		if err != nil {
-			return nil, err
-		}
-		req, err := newStreamingPhotoUploadRequest(ctx, c.apiBase+"/api/user-business-photo/", userID, businessID, filePath, description, favoriteDish)
+	var out any
+	endpoint := c.apiBase + "/api/user-business-photo/"
+	err := c.doRequest(ctx, http.MethodPost, endpoint, true, readAdmissionAuto, func(reqCtx context.Context, token string) (*http.Request, error) {
+		req, err := newStreamingPhotoUploadRequest(reqCtx, endpoint, userID, businessID, filePath, description, favoriteDish)
 		if err != nil {
 			return nil, err
 		}
 		c.applyDefaultHeaders(req, token)
-
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode == http.StatusTooManyRequests {
-			snippet := readResponseSnippet(resp.Body)
-			_ = resp.Body.Close()
-			if attempt < maxAttempts {
-				if err := waitForRetry(ctx, resp.Header.Get("Retry-After"), attempt); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			return nil, &APIError{StatusCode: resp.StatusCode, Body: snippet}
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			snippet := readResponseSnippet(resp.Body)
-			_ = resp.Body.Close()
-			return nil, &APIError{StatusCode: resp.StatusCode, Body: snippet}
-		}
-
-		var out any
-		decodeErr := json.NewDecoder(resp.Body).Decode(&out)
-		_ = resp.Body.Close()
-		if decodeErr != nil && !errors.Is(decodeErr, io.EOF) {
-			return nil, fmt.Errorf("decode upload response: %w", decodeErr)
-		}
-		return out, nil
+		return req, nil
+	}, &out)
+	if err != nil {
+		return nil, err
 	}
-	return nil, errors.New("upload exceeded retry limit")
+	return out, nil
 }
 
 func newStreamingPhotoUploadRequest(ctx context.Context, endpoint, userID string, businessID int, filePath, description string, favoriteDish bool) (*http.Request, error) {
@@ -163,8 +130,11 @@ func writePhotoMultipart(writer *multipart.Writer, file io.Reader, filename, use
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(part, file); err != nil {
-		return err
+	buf := acquireDownloadBuffer()
+	_, copyErr := io.CopyBuffer(part, file, *buf)
+	downloadBufferPool.Put(buf)
+	if copyErr != nil {
+		return copyErr
 	}
 	if err := writer.WriteField("user", userID); err != nil {
 		return err

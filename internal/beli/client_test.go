@@ -197,6 +197,100 @@ func TestScoreLabelUnmarshal(t *testing.T) {
 	}
 }
 
+func TestLabelUnmarshalEdges(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want Label
+	}{
+		{`"  Brunch  "`, "Brunch"},
+		{`"Caf\u00e9"`, "Café"},
+		{`{"name":"  Omakase  "}`, "Omakase"},
+		{`null`, ""},
+	}
+	for _, tc := range tests {
+		var got Label
+		if err := json.Unmarshal([]byte(tc.raw), &got); err != nil {
+			t.Fatalf("Unmarshal %s: %v", tc.raw, err)
+		}
+		if got != tc.want {
+			t.Fatalf("Unmarshal %s: got %q want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestFlexBoolUnmarshal(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want FlexBool
+	}{
+		{`true`, true},
+		{`false`, false},
+		{`null`, false},
+		{`"true"`, true},
+		{`" false  "`, false},
+		{`"FALSE"`, false},
+		{`"\u0066alse"`, false},
+		{`"yes"`, true},
+		{`""`, false},
+	}
+	for _, tc := range tests {
+		var got FlexBool
+		if err := json.Unmarshal([]byte(tc.raw), &got); err != nil {
+			t.Fatalf("Unmarshal %s: %v", tc.raw, err)
+		}
+		if got != tc.want {
+			t.Fatalf("Unmarshal %s: got %v want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestGetLoggedInDecodeShapes(t *testing.T) {
+	tests := []struct {
+		name    string
+		payload string
+	}{
+		{"envelope", `{"results":[{"id":"u-1","username":"davy"}]}`},
+		{"bare user", `{"id":"u-1","username":"davy"}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.payload))
+			}))
+			defer srv.Close()
+
+			c := NewClient(&ClientOptions{
+				OnboardBaseURL: srv.URL,
+				APIBaseURL:     srv.URL,
+				AccessToken:    testJWT(t, time.Now().Add(10*time.Minute)),
+			})
+			user, err := c.GetLoggedIn(context.Background())
+			if err != nil {
+				t.Fatalf("GetLoggedIn: %v", err)
+			}
+			if user.ID != "u-1" || user.Username != "davy" {
+				t.Fatalf("unexpected user: %+v", user)
+			}
+		})
+	}
+}
+
+func TestGetLoggedInRejectsEnvelopeUserWithoutID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{"username":"davy"}]}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(&ClientOptions{
+		OnboardBaseURL: srv.URL,
+		APIBaseURL:     srv.URL,
+		AccessToken:    testJWT(t, time.Now().Add(10*time.Minute)),
+	})
+	if _, err := c.GetLoggedIn(context.Background()); err == nil {
+		t.Fatal("expected missing-id error")
+	}
+}
+
 func TestGetRankingsPreservesQueryParamOrder(t *testing.T) {
 	var rawQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

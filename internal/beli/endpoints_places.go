@@ -17,7 +17,7 @@ func (c *Client) SearchApp(ctx context.Context, term, city string) (any, error) 
 }
 
 func (c *Client) GetAllCities(ctx context.Context) ([]string, error) {
-	return getResults[string](ctx, c, c.apiBase+"/api/all-cities/")
+	return getPaginatedResults[string](ctx, c, c.apiBase+"/api/all-cities/")
 }
 
 func (c *Client) GetTopCities(ctx context.Context) ([]string, error) {

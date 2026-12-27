@@ -58,7 +58,7 @@ func TestBookmarksEmptyBodyAndGuidesFlags(t *testing.T) {
 
 func TestAddRankingSequenceAndUploadPhoto(t *testing.T) {
 	var seenPaths []string
-	var gotPhotoDesc string
+	var gotPhotoDesc, gotPhotoOrigin, gotPhotoUserAgent string
 	var photoHits int
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,6 +78,8 @@ func TestAddRankingSequenceAndUploadPhoto(t *testing.T) {
 				return
 			}
 			gotPhotoDesc = r.FormValue("description")
+			gotPhotoOrigin = r.Header.Get("Origin")
+			gotPhotoUserAgent = r.Header.Get("User-Agent")
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 99})
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -113,6 +115,9 @@ func TestAddRankingSequenceAndUploadPhoto(t *testing.T) {
 	}
 	if gotPhotoDesc != "Ramen" {
 		t.Fatalf("expected photo description Ramen, got %q", gotPhotoDesc)
+	}
+	if gotPhotoOrigin != DefaultOrigin || gotPhotoUserAgent != DefaultUserAgent {
+		t.Fatalf("unexpected upload headers: origin=%q user-agent=%q", gotPhotoOrigin, gotPhotoUserAgent)
 	}
 	if photoHits != 2 {
 		t.Fatalf("expected upload retry after HTTP 429, got %d attempts", photoHits)
