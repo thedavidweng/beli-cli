@@ -56,6 +56,24 @@ func BenchmarkGetUserNotesPaginated24(b *testing.B) {
 	}
 }
 
+func BenchmarkPageURLTemplate(b *testing.B) {
+	raw := "https://example.com/api/get-ranking/?user=u-1&category=RES&page=2"
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		template, ok := splitPageURLTemplate(raw)
+		if !ok {
+			b.Fatal("invalid page template")
+		}
+		for page := 2; page <= 24; page++ {
+			if got := template.url(page); got == "" {
+				b.Fatalf("empty page URL at page %d", page)
+			}
+		}
+	}
+}
+
 func BenchmarkPacedFanout8(b *testing.B) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/user-scores/u-1/" {

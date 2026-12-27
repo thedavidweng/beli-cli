@@ -103,12 +103,12 @@ func TestPaginationFallsBackForUnnumberedNext(t *testing.T) {
 
 func TestNumberedPageTemplatePreservesQueryOrder(t *testing.T) {
 	raw := "https://example.com/api/get-ranking/?user=u-1&category=RES&page=2"
-	got, current, ok := numberedPageTemplate(raw, 3)
-	if !ok || current != 2 {
-		t.Fatalf("numberedPageTemplate ok=%v current=%d", ok, current)
+	template, ok := splitPageURLTemplate(raw)
+	if !ok || template.current != 2 {
+		t.Fatalf("splitPageURLTemplate ok=%v current=%d", ok, template.current)
 	}
 	want := "https://example.com/api/get-ranking/?user=u-1&category=RES&page=3"
-	if got != want {
+	if got := template.url(3); got != want {
 		t.Fatalf("query order changed: got %q want %q", got, want)
 	}
 }

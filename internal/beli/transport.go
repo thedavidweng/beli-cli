@@ -14,8 +14,6 @@ import (
 	"time"
 )
 
-const maxPooledJSONResponseBuffer = 64 * 1024
-
 type readAdmissionMode int
 
 const (
@@ -23,15 +21,10 @@ const (
 	readAdmissionRequired
 )
 
-var (
-	downloadBufferPool = sync.Pool{New: func() any {
-		buf := make([]byte, 32*1024)
-		return &buf
-	}}
-	jsonResponseBufferPool = sync.Pool{New: func() any {
-		return new(bytes.Buffer)
-	}}
-)
+var downloadBufferPool = sync.Pool{New: func() any {
+	buf := make([]byte, 32*1024)
+	return &buf
+}}
 
 func (c *Client) doJSON(ctx context.Context, method, fullURL string, reqBody any, withAuth bool, dst any) error {
 	return c.doJSONWithAdmission(ctx, method, fullURL, reqBody, withAuth, dst, readAdmissionAuto)
@@ -51,6 +44,12 @@ func (c *Client) doJSONWithAdmission(ctx context.Context, method, fullURL string
 		}
 	}
 
+	return c.doRequest(ctx, method, fullURL, withAuth, admissionMode, func(reqCtx context.Context, token string) (*http.Request, error) {
+		return c.newJSONRequest(reqCtx, method, fullURL, rawReq, token)
+	}, dst)
+}
+
+func (c *Client) doRequest(ctx context.Context, method, fullURL string, withAuth bool, admissionMode readAdmissionMode, buildRequest func(context.Context, string) (*http.Request, error), dst any) error {
 	useAdmission := method == http.MethodGet && (admissionMode == readAdmissionRequired || c.minInterval > 0)
 	const maxAttempts = 4
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -81,7 +80,7 @@ func (c *Client) doJSONWithAdmission(ctx context.Context, method, fullURL string
 			}
 		}
 
-		req, err := c.newJSONRequest(ctx, method, fullURL, rawReq, token)
+		req, err := buildRequest(ctx, token)
 		if err != nil {
 			finish()
 			return err
@@ -161,13 +160,6 @@ func (c *Client) applyDefaultHeaders(req *http.Request, token string) {
 	}
 }
 
-func acquireJSONResponseBuffer() *bytes.Buffer {
-	if buf, ok := jsonResponseBufferPool.Get().(*bytes.Buffer); ok {
-		return buf
-	}
-	return new(bytes.Buffer)
-}
-
 func acquireDownloadBuffer() *[]byte {
 	if buf, ok := downloadBufferPool.Get().(*[]byte); ok {
 		return buf
@@ -176,23 +168,14 @@ func acquireDownloadBuffer() *[]byte {
 	return &buf
 }
 
-func releaseJSONResponseBuffer(buf *bytes.Buffer) {
-	buf.Reset()
-	if buf.Cap() <= maxPooledJSONResponseBuffer {
-		jsonResponseBufferPool.Put(buf)
-	}
-}
-
 func readResponseSnippet(body io.Reader) string {
-	buf := acquireJSONResponseBuffer()
-	buf.Reset()
-	_, _ = io.Copy(buf, io.LimitReader(body, 301))
-	snippet := strings.TrimSpace(buf.String())
-	releaseJSONResponseBuffer(buf)
+	var buf [301]byte
+	n, _ := io.ReadFull(io.LimitReader(body, 301), buf[:])
+	snippet := trimASCIIWhitespace(buf[:n])
 	if len(snippet) > 300 {
 		snippet = snippet[:300]
 	}
-	return snippet
+	return string(snippet)
 }
 
 func waitForRetry(ctx context.Context, retryAfter string, attempt int) error {

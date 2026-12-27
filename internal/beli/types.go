@@ -26,17 +26,31 @@ type User struct {
 type Label string
 
 func (l *Label) UnmarshalJSON(data []byte) error {
-	var s string
-	if err := json.Unmarshal(data, &s); err == nil {
-		*l = Label(strings.TrimSpace(s))
+	data = trimASCIIWhitespace(data)
+	if len(data) == 0 {
 		return nil
 	}
-	var obj struct {
-		Name string `json:"name"`
-	}
-	if err := json.Unmarshal(data, &obj); err == nil {
-		*l = Label(strings.TrimSpace(obj.Name))
-		return nil
+	switch data[0] {
+	case '"':
+		if content, ok := unescapedASCIIString(data); ok {
+			*l = Label(string(trimASCIIWhitespace(content)))
+			return nil
+		}
+		var s string
+		if err := json.Unmarshal(data, &s); err == nil {
+			*l = Label(strings.TrimSpace(s))
+		}
+	case 'n':
+		if bytesEqualLiteral(data, "null") {
+			*l = ""
+		}
+	case '{':
+		var obj struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(data, &obj); err == nil {
+			*l = Label(strings.TrimSpace(obj.Name))
+		}
 	}
 	return nil
 }
@@ -93,22 +107,91 @@ type Bookmark struct {
 type FlexBool bool
 
 func (b *FlexBool) UnmarshalJSON(data []byte) error {
-	s := strings.TrimSpace(string(data))
-	if s == "" || s == "null" {
+	data = trimASCIIWhitespace(data)
+	if len(data) == 0 || bytesEqualLiteral(data, "null") {
 		*b = false
 		return nil
 	}
-	var bv bool
-	if err := json.Unmarshal(data, &bv); err == nil {
-		*b = FlexBool(bv)
+	if bytesEqualLiteral(data, "true") {
+		*b = true
+		return nil
+	}
+	if bytesEqualLiteral(data, "false") {
+		*b = false
+		return nil
+	}
+	if data[0] != '"' {
+		return nil
+	}
+	if content, ok := unescapedASCIIString(data); ok {
+		content = trimASCIIWhitespace(content)
+		*b = FlexBool(len(content) > 0 && !equalFoldASCII(content, "false"))
 		return nil
 	}
 	var sv string
 	if err := json.Unmarshal(data, &sv); err == nil {
-		*b = FlexBool(strings.TrimSpace(sv) != "" && !strings.EqualFold(sv, "false"))
-		return nil
+		sv = strings.TrimSpace(sv)
+		*b = FlexBool(sv != "" && !strings.EqualFold(sv, "false"))
 	}
 	return nil
+}
+
+func trimASCIIWhitespace(data []byte) []byte {
+	for len(data) > 0 && isASCIIWhitespace(data[0]) {
+		data = data[1:]
+	}
+	for len(data) > 0 && isASCIIWhitespace(data[len(data)-1]) {
+		data = data[:len(data)-1]
+	}
+	return data
+}
+
+func isASCIIWhitespace(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\v', '\f', '\r':
+		return true
+	}
+	return false
+}
+
+func bytesEqualLiteral(data []byte, literal string) bool {
+	if len(data) != len(literal) {
+		return false
+	}
+	for i, c := range data {
+		if c != literal[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func equalFoldASCII(data []byte, lower string) bool {
+	if len(data) != len(lower) {
+		return false
+	}
+	for i, c := range data {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func unescapedASCIIString(data []byte) ([]byte, bool) {
+	if len(data) < 2 || data[0] != '"' || data[len(data)-1] != '"' {
+		return nil, false
+	}
+	content := data[1 : len(data)-1]
+	for _, c := range content {
+		if c < 0x20 || c >= 0x80 || c == '\\' || c == '"' {
+			return nil, false
+		}
+	}
+	return content, true
 }
 
 type Photo struct {

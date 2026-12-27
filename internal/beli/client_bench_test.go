@@ -22,6 +22,60 @@ func benchJWT(exp time.Time) string {
 	return hdr + "." + base64.RawURLEncoding.EncodeToString(body) + ".sig"
 }
 
+func BenchmarkUnmarshalPhotos1000(b *testing.B) {
+	var raw bytes.Buffer
+	raw.WriteByte('[')
+	for i := 0; i < 1000; i++ {
+		if i > 0 {
+			raw.WriteByte(',')
+		}
+		favorite := "true"
+		switch i % 4 {
+		case 0:
+			favorite = `"true"`
+		case 1:
+			favorite = "false"
+		case 2:
+			favorite = "null"
+		case 3:
+			favorite = `"false"`
+		}
+		raw.WriteString(`{"id":`)
+		raw.WriteString(strconv.Itoa(i + 1))
+		raw.WriteString(`,"image":"https://cdn.example.com/full.jpg","thumbnail":"https://cdn.example.com/thumb.jpg","bb_image":"https://cdn.example.com/bb-full.jpg","bb_thumbnail":"https://cdn.example.com/bb-thumb.jpg","description":"bench photo","order":1,"favorite_dish":`)
+		raw.WriteString(favorite)
+		raw.WriteString(`,"created_dt":"2026-01-01T00:00:00Z","status":"ACTIVE","user":"u-1","business":100}`)
+	}
+	raw.WriteByte(']')
+	payload := raw.Bytes()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		var photos []Photo
+		if err := json.Unmarshal(payload, &photos); err != nil {
+			b.Fatal(err)
+		}
+		if len(photos) != 1000 {
+			b.Fatalf("expected 1000 photos, got %d", len(photos))
+		}
+	}
+}
+
+func BenchmarkReadResponseSnippet(b *testing.B) {
+	payload := bytes.Repeat([]byte("x"), 301)
+	body := bytes.NewReader(payload)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		body.Reset(payload)
+		if got := readResponseSnippet(body); len(got) != 300 {
+			b.Fatalf("expected 300-byte snippet, got %d", len(got))
+		}
+	}
+}
+
 func BenchmarkClientDoJSON(b *testing.B) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
