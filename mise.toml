@@ -16,7 +16,7 @@ run = "gofumpt -extra -w ."
 run = "go build ./..."
 
 [tasks.test]
-run = "go test -count=1 -coverpkg=./... -coverprofile=coverage.out ./..."
+run = "go test -coverpkg=./... -coverprofile=coverage.out ./..."
 
 [tasks.lint]
 run = "golangci-lint run"
